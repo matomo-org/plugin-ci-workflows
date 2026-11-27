@@ -1,0 +1,94 @@
+# Reviews a Weblate pull request in place of a person, who could check its markup and placeholders but
+# not its wording in most languages. It approves and merges the pull request when it changes nothing
+# but translation files, and every string it adds or changes keeps the HTML, placeholders, links and
+# entities of its English source; scripts/python/check_translation_update.py says exactly what is
+# compared. Anything else fails the check and is left for a person. plugin-ci.yml calls it on Weblate's
+# pull requests only.
+#
+# The approver token is only ever handed to the merge script, which reads the pull request through
+# the API and never checks out or runs anything from it. Merging with it, rather than with the
+# workflow's token, is what lets the push start plugin-after-merge.yml's translation version bump.
+
+name: Plugin translation review
+
+on:
+  workflow_call:
+    inputs:
+      workflows-ref:
+        description: "Ref of this repository for the scripts. This is this repository, so the workflow SHA is the right value when pinning."
+        required: false
+        type: string
+        default: 'main'
+    secrets:
+      approver-token:
+        description: "Token for a user other than github-actions with write access, which approves and merges a pull request that passes, and withdraws its approval from one that no longer does. Without it the check still runs, and a person merges."
+        required: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the translations
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      WORKFLOWS_DIR: .plugin-ci-workflows-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      # Read as data only: nothing from the pull request is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out plugin-ci-workflows repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/plugin-ci-workflows
+          ref: ${{ inputs.workflows-ref }}
+          path: ${{ env.WORKFLOWS_DIR }}
+          persist-credentials: false
+
+      - name: Check the changed translations against the English
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/check_translation_update.py"
+          cp "$WORKFLOWS_DIR/scripts/python/check_translation_update.py" "$script"
+          rm -rf "$WORKFLOWS_DIR"
+          python3 -I "$script" "$BASE_SHA" "$HEAD_SHA"
+
+  merge:
+    name: Approve and merge
+    needs: check
+    # Also after a failed check, to withdraw an approval it gave an earlier commit of the pull request.
+    if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      WORKFLOWS_DIR: .plugin-ci-workflows-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out plugin-ci-workflows repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/plugin-ci-workflows
+          ref: ${{ inputs.workflows-ref }}
+          path: ${{ env.WORKFLOWS_DIR }}
+          persist-credentials: false
+
+      - name: Approve and merge, or withdraw the approval
+        env:
+          APPROVER_TOKEN: ${{ secrets.approver-token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: bash "$WORKFLOWS_DIR/scripts/bash/merge_translation_pr.sh" "$PR_NUMBER" "$HEAD_SHA" "$CHECK_RESULT" "$BASE_SHA"

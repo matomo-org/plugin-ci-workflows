@@ -56,6 +56,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip-translation-review:
+        description: "Do not check Weblate's pull requests, nor approve and merge those that pass, so a person reviews them all"
+        required: false
+        type: boolean
+        default: false
 
       # --- pass-through, named per check because four of them take a php-version ---
       phpcs-php-version:
@@ -116,7 +121,7 @@ on:
         type: string
         default: 'main'
       workflows-ref:
-        description: "Ref of this repository for the timezone checker, pre-push hook, PHPStan bootstrap, caller concurrency guard, plugin floor resolver, compatibility test generator and release date check"
+        description: "Ref of this repository for the timezone checker, pre-push hook, PHPStan bootstrap, caller concurrency guard, plugin floor resolver, compatibility test generator, release date check, and the translation review's check and its merge script, which runs with TESTS_ACCESS_TOKEN"
         required: false
         type: string
         default: 'main'
@@ -128,7 +133,7 @@ on:
 
     secrets:
       TESTS_ACCESS_TOKEN:
-        description: "Needed only when dependent-plugins names a private repository"
+        description: "Needed when dependent-plugins names a private repository, and to approve and merge Weblate's pull requests that pass the translation review"
         required: false
 
 # The union of what the checks below need, which is the cost of one caller: a plugin that only
@@ -348,6 +353,19 @@ jobs:
       contents: read
     with:
       workflows-ref: ${{ inputs.workflows-ref }}
+
+  # Only Weblate's pull requests, from a branch of the repository itself, so the approver token is
+  # never available to a fork. Callers already pass TESTS_ACCESS_TOKEN, the token plugin-after-merge.yml
+  # approves with.
+  translation-review:
+    if: ${{ !inputs.skip-translation-review && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'weblate' && github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: matomo-org/plugin-ci-workflows/.github/workflows/plugin-translation-review.yml@main
+    permissions:
+      contents: read
+    with:
+      workflows-ref: ${{ inputs.workflows-ref }}
+    secrets:
+      approver-token: ${{ secrets.TESTS_ACCESS_TOKEN }}
 
 # Codex review is not called from here, and should not be. It runs on `pull_request_target` with
 # secrets available, gated on a label; every check above runs on `pull_request`. Putting both in

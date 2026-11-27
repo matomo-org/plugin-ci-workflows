@@ -1,0 +1,109 @@
+#!/bin/bash
+# Approves and merges a Weblate pull request whose translations passed check_translation_update.py,
+# as APPROVER_TOKEN's user, or withdraws that user's approval when they did not pass, so an approval
+# given to an earlier commit cannot carry over to one that failed. Leaves the pull request for a
+# person whenever it is no longer the commit that was checked, or a merge is refused.
+# Usage: merge_translation_pr.sh <pull request> <checked head commit> <check result> <checked base commit>
+
+set -euo pipefail
+
+PR="$1"
+HEAD_SHA="$2"
+CHECK_RESULT="$3"
+BASE_SHA="$4"
+TRANSLATION_AUTHOR="${TRANSLATION_AUTHOR:-weblate}"
+
+if [[ -z "${APPROVER_TOKEN:-}" ]]; then
+    echo "::notice::No approver token, so #$PR is left for a person to review and merge."
+    exit 0
+fi
+export GH_TOKEN="$APPROVER_TOKEN"
+api="repos/$GITHUB_REPOSITORY/pulls/$PR"
+
+approver=$(gh api user --jq .login)
+
+APPROVAL="Only translation files change, and each changed string keeps the markup and placeholders of its English source."
+
+# The approvals this script gave that still count, on any commit. Matching the body leaves alone an
+# approval the token's user gave by hand.
+approvals() {
+    gh api --paginate "$api/reviews" \
+        --jq ".[] | select(.state == \"APPROVED\" and .user.login == \"$approver\" and .body == \"$APPROVAL\") | \"\(.id) \(.commit_id)\""
+}
+
+# Withdraws those approvals, except one for the commit $2, which a newer run may have given.
+withdraw() {
+    local reason="$1" keep="${2:-}" id sha existing
+    if ! existing=$(approvals); then
+        echo "::warning::Could not list the approvals on #$PR to withdraw them."
+        return 0
+    fi
+    while read -r id sha; do
+        [[ -n "$id" && "$sha" != "$keep" ]] || continue
+        if gh api --method PUT "$api/reviews/$id/dismissals" -f "message=$reason" > /dev/null; then
+            echo "Withdrew approval $id from #$PR."
+        else
+            echo "::warning::Could not withdraw approval $id from #$PR."
+        fi
+    done <<< "$existing"
+}
+
+pr=$(gh api "$api" --jq '"\(.state) \(.head.sha) \(.user.login) \(.head.repo.full_name) \(.base.ref)"')
+read -r state head author head_repo base_ref <<< "$pr"
+
+if [[ "$CHECK_RESULT" != success ]]; then
+    # A run for a commit that is no longer the head leaves the approvals to the run for the head.
+    if [[ "$head" == "$HEAD_SHA" ]]; then
+        withdraw "The translation check no longer passes on $HEAD_SHA."
+    fi
+    echo "::notice::The translations need a person to review #$PR."
+    exit 0
+fi
+
+if [[ "$state" != open || "$head" != "$HEAD_SHA" || "$author" != "$TRANSLATION_AUTHOR" || "$head_repo" != "$GITHUB_REPOSITORY" ]]; then
+    echo "::notice::#$PR is no longer the open $TRANSLATION_AUTHOR pull request at the checked commit, so it is left alone."
+    exit 0
+fi
+
+# A person's request for changes holds the pull request until they approve or it is dismissed. Reviews
+# are listed oldest first, and a comment leaves a reviewer's verdict as it was.
+held=$(gh api --paginate "$api/reviews" \
+    --jq ".[] | select(.state != \"COMMENTED\" and (.user.login != \"$approver\" or .body != \"$APPROVAL\")) | \"\(.user.login) \(.state)\"" |
+    awk '{ last[$1] = $2 } END { for (user in last) if (last[user] == "CHANGES_REQUESTED") n++; print n + 0 }')
+if (( held > 0 )); then
+    withdraw "Changes are requested on the pull request."
+    echo "::notice::Changes are requested on #$PR, so it is left for a person."
+    exit 0
+fi
+
+# The strings were checked against the English at $BASE_SHA, but the merge ships the branch's English now.
+checked_en=$(gh api "repos/$GITHUB_REPOSITORY/contents/lang/en.json?ref=$BASE_SHA" --jq .sha)
+current_en=$(gh api "repos/$GITHUB_REPOSITORY/contents/lang/en.json?ref=$base_ref" --jq .sha)
+if [[ "$checked_en" != "$current_en" ]]; then
+    withdraw "lang/en.json has changed on $base_ref since the translation check."
+    echo "::notice::lang/en.json has changed on $base_ref since the check, so #$PR is left for a person."
+    exit 0
+fi
+
+# Captured first: grep -q stopping early would fail the pipeline under pipefail and approve twice.
+existing=$(approvals)
+if ! grep -q " $HEAD_SHA\$" <<< "$existing"; then
+    gh api --method POST "$api/reviews" -f event=APPROVE -f "commit_id=$HEAD_SHA" -f "body=$APPROVAL" > /dev/null
+    echo "Approved #$PR at $HEAD_SHA."
+fi
+
+# A merge commit where the repository allows one, as people merge these, and otherwise a squash. A
+# token that cannot see the settings gets null for them, so only an explicit false rules one out.
+method=$(gh api "repos/$GITHUB_REPOSITORY" --jq 'if .allow_merge_commit != false then "merge" elif .allow_squash_merge != false then "squash" else "rebase" end')
+# sha makes GitHub refuse the merge if the head has moved on since the check.
+if ! output=$(gh api --method PUT "$api/merge" -f "sha=$HEAD_SHA" -f "merge_method=$method" 2>&1); then
+    # An approval of a commit that is no longer the head must not stand in for a review of the new one.
+    # Unknown, it is treated as unmoved, so the warning below still reaches a person.
+    head=$(gh api "$api" --jq .head.sha) || head="$HEAD_SHA"
+    if [[ "$head" != "$HEAD_SHA" ]]; then
+        withdraw "The pull request has moved on from $HEAD_SHA, which the translation check approved." "$head"
+    fi
+    echo "::warning::#$PR passed the translation check, but could not be merged, so a person needs to merge it: ${output//$'\n'/ }"
+    exit 0
+fi
+echo "Merged #$PR."
