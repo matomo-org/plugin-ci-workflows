@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016 # The single-quoted fixtures are translation strings; their $ must stay literal.
 # Tests check_translation_update.py: what a Weblate pull request may change and still be approved
 # without a person, and that the strings themselves never reach the output.
 
