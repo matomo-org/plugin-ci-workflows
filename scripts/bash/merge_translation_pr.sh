@@ -60,7 +60,13 @@ if [[ "$CHECK_RESULT" != success ]]; then
     exit 0
 fi
 
-if [[ "$state" != open || "$head" != "$HEAD_SHA" || "$author" != "$TRANSLATION_AUTHOR" || "$head_repo" != "$GITHUB_REPOSITORY" ]]; then
+# The branch is the plugin's own or in the author's fork; a deleted fork reads as null.
+if [[ "$head_repo" == "$GITHUB_REPOSITORY" || "$head_repo" == "$TRANSLATION_AUTHOR/"* ]]; then
+    trusted_head=1
+else
+    trusted_head=
+fi
+if [[ "$state" != open || "$head" != "$HEAD_SHA" || "$author" != "$TRANSLATION_AUTHOR" || -z "$trusted_head" ]]; then
     echo "::notice::#$PR is no longer the open $TRANSLATION_AUTHOR pull request at the checked commit, so it is left alone."
     exit 0
 fi
