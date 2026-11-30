@@ -148,6 +148,42 @@ expect 1 'a symlinked translation' "$BASE" "$BASE" 'ln -s ../plugin.json lang/de
 expect 1 'no translation change' "$BASE" "$BASE"
 expect 0 'template syntax the English has' "$BASE" "$(fr Template 'Bonjour {{ name }}')"
 
+# Entities, tabs and full-width full stops do not hide a link or domain.
+expect 1 'a domain with an entity for its full stop' "$BASE" "$(fr NoArgs 'Fait, voir evil&#46;example')"
+expect 1 'an email address written in entities' "$BASE" "$(fr NoArgs 'Fait, écrivez à support&#64;evil&#46;example')"
+expect 1 'a javascript: scheme split by a tab' "$BASE" "$(fr NoArgs $'java\tscript:alert(1)')"
+expect 1 'a javascript: scheme split by a tab entity' "$BASE" "$(fr NoArgs 'java&#9;script:alert(1)')"
+expect 1 'a domain with a full-width full stop' "$BASE" "$(fr NoArgs 'Fait, voir evil．com')"
+expect 1 'a domain with an ideographic full stop' "$BASE" "$(fr NoArgs '完成，见 evil。example')"
+expect 0 'ideographic full stops between sentences' "$BASE" "$(fr NoArgs '完成。请注意。')"
+expect 0 'a line break before the URL the English has' "$BASE" "$(fr Url $'Utilisez\nhttp://www.example.com comme accueil')"
+# Short names are abbreviations or formats, unless the top-level domain is one short links use.
+expect 1 'a one-letter domain' "$BASE" "$(fr NoArgs 'Fait, voir x.com')"
+expect 1 'a short link at the end of a sentence' "$BASE" "$(fr NoArgs 'Fait, voir t.co.')"
+expect 1 'a two-letter short link' "$BASE" "$(fr NoArgs 'Fait, voir is.gd/abc')"
+expect 1 'a domain under co.uk' "$BASE" "$(fr NoArgs 'Fait, voir evil.co.uk')"
+expect 1 'a Cyrillic domain with an ideographic full stop' "$BASE" "$(fr NoArgs 'Fait, voir пример。рф')"
+expect 1 'a full-width domain' "$BASE" "$(fr NoArgs 'Fait, voir ｅｖｉｌ．ｃｏｍ')"
+expect 1 'a domain split by a zero-width space entity' "$BASE" "$(fr NoArgs 'Fait, voir evil&#8203;.com')"
+expect 1 'a domain split by a soft hyphen entity' "$BASE" "$(fr NoArgs 'Fait, voir evil&shy;.com')"
+expect 0 'the English URL before a full-width bracket' "$BASE" "$(fr Url '使用 http://www.example.com（主页）')"
+expect 1 'a full-width short link' "$BASE" "$(fr NoArgs 'Fait, voir ｔ．ｃｏ')"
+# Latin words either side of "。" cannot be told apart from a domain, so the string goes to a person.
+expect 1 "an ideographic full stop between the English's URL and a Latin word" "$BASE" "$(fr Url '使用 http://www.example.com。Matomo 主页')"
+expect 0 "an ideographic full stop after the English's URL" "$BASE" "$(fr Url '使用 http://www.example.com。主页')"
+expect 0 'ideographic full stops between kana and hangul' "$BASE" "$(fr NoArgs '完了。次へ 완료。다음')"
+expect 0 'a time format' "$BASE" "$(fr NoArgs 'Fait à h.mm.ss')"
+
+# A quote may stand before a translated name, but not before an event handler the English lacks.
+expect 1 'an event handler in place of a quoted name' "$BASE" "$(fr Menu 'Vai a " onmouseover=alert(1) x')"
+expect 1 'an event handler after a junk attribute' "$BASE" "$(fr NoArgs 'Vai a "; onmouseover=alert(1) x')"
+expect 1 'an event handler after a junk word, in place of a quoted name' "$BASE" "$(fr Menu 'Vai a "-x onmouseover=alert(1) x')"
+expect 1 'an event handler after an attribute with a value' "$BASE" "$(fr Menu 'Vai a "Plugin=x onclick=alert(1)"')"
+expect 1 'a domain with a one dot leader' "$BASE" "$(fr NoArgs 'Fait, voir evil․com')"
+expect 1 'a domain with a small full stop' "$BASE" "$(fr NoArgs 'Fait, voir evil﹒com')"
+expect 1 'a style attribute in place of a quoted name' "$BASE" "$(fr Menu 'Vai a "style=x"')"
+expect 0 'a quoted menu name that starts with "on"' "$BASE" "$(fr Menu 'Vai a "Online => Aggiungi nuovo"')"
+
 # A base the check cannot read is an error, not a pass or a rejection.
 expect 2 'no lang/en.json at the base' "$BASE" "$(fr NoArgs 'Terminé')" 'git switch -q 6.x-dev && git rm -q lang/en.json && git commit -qm drop && git switch -q translationupdates'
 

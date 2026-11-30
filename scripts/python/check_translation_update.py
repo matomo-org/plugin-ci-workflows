@@ -38,10 +38,18 @@ MARKUP_START = re.compile(r"<[A-Za-z/!?]")
 # A quote followed by an attribute, which breaks out of an attribute the string is written into. Boolean
 # attributes can come between them, and HTML reads a / between attributes as a space.
 ATTRIBUTE_BREAK = re.compile(r"[\"'`][\s/]*(?:[A-Za-z_:][-A-Za-z0-9_:.]*[\s/]+)*[A-Za-z_:][-A-Za-z0-9_:.]*\s*=")
+# An attribute that runs script, loads something or restyles the page, given a value. Looked for anywhere,
+# not only after a quote, as junk such as '"; ' or '"x=y ' can come between them. An "=" followed by ">"
+# gives no value, so a quoted menu name such as '"Online => Settings"' is not one.
+RISKY_ATTRIBUTE = re.compile(
+    r"(?<![-\w:.])(?:on[a-z]+|style|href|src|srcset|action|formaction|xlink:href|background|poster)\s*=(?!\s*>)",
+    re.IGNORECASE,
+)
 ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);?")
 # A URL ends at the first character a URL cannot hold unencoded, such as a space or a CJK bracket.
 URL_BODY = r"[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]*"
 URL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//{URL_BODY}|www\.{URL_BODY}|(?:javascript|data|vbscript):", re.IGNORECASE)
+SCRIPT_SCHEME = re.compile(r"(?:javascript|data|vbscript):")
 TEMPLATE = re.compile(r"\{\{|\{%|\$\{")
 # A lone surrogate is valid JSON to Python, but PHP's json_decode rejects the whole file over it.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
@@ -49,9 +57,22 @@ CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 # is there. The zero-width joiner and non-joiner are left out: Persian and Indic spelling needs them.
 INVISIBLE = re.compile(r"[؜​‎‏‪-‮⁠-⁩﻿]")
 # A domain name, on its own or in an email address, which reads as somewhere to go even without a link.
-# The name before the top-level domain has at least three characters, as abbreviations such as "f.eks."
-# and "t.ex." have one or two.
-DOMAIN = re.compile(r"(?:[^\W_](?:[\w-]*[^\W_])?\.)*[^\W_][\w-]+[^\W_]\.[^\W\d_]{2,24}(?![\w-])")
+# A name of one or two characters is an abbreviation such as "f.eks." or "t.ex.", or a format such as
+# "h.mm.ss", unless its top-level domain is one that short links use. Both are alternatives in the one
+# pattern so that "evil.co.uk" backtracks to "evil.co" rather than being dropped as the short "co.uk".
+SHORT_LINK_TLDS = "com net org info biz io co ly gd me tv cc ai app dev xyz gl to ws".split()
+DOMAIN = re.compile(
+    r"(?:[^\W_](?:[\w-]*[^\W_])?\.)*(?:[^\W_][\w-]+[^\W_]\.[^\W\d_]{2,24}|[^\W_][^\W_]?\.(?:%s))(?![\w-])"
+    % "|".join(SHORT_LINK_TLDS)
+)
+# CJK and full-width full stops between letters or digits, which IDNA reads as a domain's dot. Between
+# CJK, kana or hangul they end a sentence.
+NOT_CJK = r"[^\W_⺀-鿿가-힯豈-﫿ｦ-ﾟ]"
+FULL_STOP = re.compile(r"(?<=%s)[。．｡․﹒](?=%s)" % (NOT_CJK, NOT_CJK))
+# Full-width Latin letters, digits and symbols, which IDNA reads as ASCII. "．" is left to FULL_STOP.
+FULL_WIDTH_ASCII = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F) if code != 0xFF0E}
+# INVISIBLE, plus the soft hyphen and the joiners it allows, none of which shows inside a domain.
+HIDDEN = re.compile(INVISIBLE.pattern[:-1] + "­‌‍]")
 
 
 class Failure(Exception):
@@ -147,14 +168,30 @@ def unsafe_entities(text):
     return found
 
 
+def unescaped(text):
+    """The text with its entities decoded, so an entity cannot hide a full stop, @ or colon."""
+    for _ in range(3):
+        text = html.unescape(text)
+    return text
+
+
 def urls(text):
+    # Not folded as domains() is: "（" would become "(", which a URL can hold, and a host split by a
+    # full-width full stop is caught as a domain.
+    text = unescaped(text).lower()
     # No host starts with "-", so "file://-protokolla" is the bare scheme with a case ending.
-    return {re.sub(r"(//)-.*", r"\1", url).rstrip(".,;:!?)]}") for url in URL.findall(text.lower())}
+    found = {re.sub(r"(//)-.*", r"\1", url).rstrip(".,;:!?)]}") for url in URL.findall(text)}
+    # A URL parser drops tabs and line breaks, so "java\tscript:" is javascript:. Only script schemes are
+    # looked for this way, as joining lines would also run a word into a URL on the next line.
+    return found | set(SCRIPT_SCHEME.findall(re.sub(r"[\t\n\r]", "", text)))
 
 
 def domains(text):
     # "%1$smatomo.org%2$s" is matomo.org between two placeholders.
-    return set(DOMAIN.findall(PERCENT.sub(" ", text).lower()))
+    # As a reader sees it: without characters that do not show, such as "evil&#8203;.com"'s, and with
+    # full-width letters and full stops as ASCII.
+    text = HIDDEN.sub("", unescaped(text)).translate(FULL_WIDTH_ASCII)
+    return set(DOMAIN.findall(PERCENT.sub(" ", FULL_STOP.sub(".", text)).lower()))
 
 
 def problems(translation, source):
@@ -174,6 +211,8 @@ def problems(translation, source):
     # Counted rather than compared, as the name can be a translated word: '"Plugins => Add new"'.
     if len(ATTRIBUTE_BREAK.findall(translation)) > len(ATTRIBUTE_BREAK.findall(source)):
         yield "has a quote followed by an attribute, which the English does not"
+    if occurrences(RISKY_ATTRIBUTE, translation.lower()) - occurrences(RISKY_ATTRIBUTE, source.lower()):
+        yield "has an event handler or other risky attribute, which the English does not"
     if unsafe_entities(translation) - unsafe_entities(source):
         yield "has an HTML entity for a markup character that the English does not"
     if urls(translation) - urls(source):

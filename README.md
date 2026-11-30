@@ -421,7 +421,7 @@ The check passes only when:
 
 - the pull request changes nothing but `lang/*.json` files other than `lang/en.json`, each added or modified as a regular file;
 - every file is valid JSON, without duplicate keys, of sections holding strings, and every section and key it changes exists in `en.json` at the base;
-- every string it adds or changes keeps the HTML tags and placeholders of its English source, adds no link or markup entity the English lacks, has no stray `%` where the English takes arguments, adds no attribute-opening quote, template syntax, control or invisible character, domain name or email address, and is not blank where the English has text.
+- every string it adds or changes keeps the HTML tags and placeholders of its English source, adds no link or markup entity the English lacks, has no stray `%` where the English takes arguments, adds no attribute-opening quote or event handler, template syntax, control or invisible character, domain name or email address, and is not blank where the English has text. Links and domains are looked for after entities are decoded, so `&#46;` and a full-width full stop count as a dot.
 
 Strings the pull request leaves unchanged are not checked again. Problems are annotated on their file without quoting the string, so a translation cannot write workflow commands into the log.
 
