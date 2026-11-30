@@ -36,6 +36,7 @@ The `plugin-` prefix is what marks a reusable workflow as part of the public sur
 | [`plugin-timezone-safety.yml`](#timezone-safety-check) | Reusable workflow | Runs the timezone safety scan and an optional focused regression suite |
 | [`scripts/bash/check_timezone_safety.sh`](#timezone-safety-check) | Standalone script | Finds known server-timezone date and database patterns in plugin source |
 | [`plugin-ai-checklist.yml`](#ai-checklist) | Reusable workflow | Runs the org checklist gate against the pull request description |
+| [`plugin-translation-review.yml`](#translation-review) | Reusable workflow | Approves and merges a Weblate pull request whose strings keep the markup and placeholders of their English source |
 | [`plugin-hook-check.yml`](#hook-check) | Reusable workflow | Fails when a plugin's vendored pre-push hook has drifted from the copy here |
 | [`plugin-ci.yml`](#plugins-ci) | Reusable workflow | The whole pull request check set behind one caller |
 | [`plugin-codex-review.yml`](#codex-review) | Reusable workflow | Runs the Codex pull request review when a maintainer applies the trigger label |
@@ -87,7 +88,7 @@ jobs:
 
 The AI checklist gate is the one job that cannot run outside a pull request — it reads the description — so it is conditioned to `pull_request` and simply does not appear on a push or a dispatch. On the [weekly release](#weekly-release)'s own release date pull request, which no person describes, it passes without reading the description once the pull request's head is the commit the version was tagged at. Everything else runs on all three, but the timezone scan gates only on a pull request, where it compares with the base branch; on a push or a dispatch it reports findings without failing on them.
 
-Checks are opt **out**, through `skip-phpcs`, `skip-phpstan`, `skip-compatibility`, `skip-license-check`, `skip-min-php-lint`, `skip-timezone-safety`, `skip-release-date` and `skip-ai-checklist`. The one exception is `hook-check`, which is opt *in* through `verify-hook` and so needs no switch to turn off: a plugin declines it by not asking, and running it by default would fail every repository whose vendored hook has not been synced, which is most of them. Opt-in switches would leave a newly added check running nowhere until every caller added a line, which is the problem this workflow exists to remove. Most inputs the individual workflows take are passed through; the four that take a PHP version are named `phpcs-php-version`, `phpstan-php-version`, `compatibility-php-version` and `min-php-lint-php-version`. PHPStan and the compatibility check share `dependent-plugins` and `matomo-targets`. The optional timezone regression job is called separately from a plugin's test workflow so it does not rerun on description edits in this umbrella.
+Checks are opt **out**, through `skip-phpcs`, `skip-phpstan`, `skip-compatibility`, `skip-license-check`, `skip-min-php-lint`, `skip-timezone-safety`, `skip-release-date`, `skip-ai-checklist` and `skip-translation-review`. The one exception is `hook-check`, which is opt *in* through `verify-hook` and so needs no switch to turn off: a plugin declines it by not asking, and running it by default would fail every repository whose vendored hook has not been synced, which is most of them. Opt-in switches would leave a newly added check running nowhere until every caller added a line, which is the problem this workflow exists to remove. Most inputs the individual workflows take are passed through; the four that take a PHP version are named `phpcs-php-version`, `phpstan-php-version`, `compatibility-php-version` and `min-php-lint-php-version`. PHPStan and the compatibility check share `dependent-plugins` and `matomo-targets`. The optional timezone regression job is called separately from a plugin's test workflow so it does not rerun on description edits in this umbrella.
 
 The caller subscribes to `edited` so the checklist gate re-runs when someone fixes a description, and **every check runs on that event like any other**. Skipping the code checks on an edit is the obvious economy and it is the one thing this workflow must not do: a run whose checks are all skipped concludes `success`, and GitHub resolves a commit's verdict from the newest check suite per workflow, ordered by suite *creation* time — so the edited run's green suite replaces the code run's verdict, while the analysis is still running, and still after it fails. Nine of the fleet's migration pull requests had a red license check hidden that way before this was found. `tests/plugin_ci_invariants_test.sh` fails the build if any job conditions itself on `github.event.action`.
 
@@ -411,6 +412,24 @@ jobs:
 The `edited` trigger matters: without it the gate does not re-run when someone fills the checklist in, and the check stays red.
 
 The single `concurrency` group is right here, because every run of this workflow does the same thing — re-read the description — so a later run always supersedes an earlier one safely. Drop the block when folding this workflow into [Plugins CI](#plugins-ci), which declares its own and fails the run if the caller declares one too.
+
+### Translation review
+
+Reviews Weblate's translation pull requests in place of a person, who can check their markup and placeholders but not their wording in most languages. [Plugins CI](#plugins-ci) runs it on pull requests that Weblate opened from a branch of the plugin's own repository, and on no others; `skip-translation-review` turns it off.
+
+The check passes only when:
+
+- the pull request changes nothing but `lang/*.json` files other than `lang/en.json`, each added or modified as a regular file;
+- every file is valid JSON, without duplicate keys, of sections holding strings, and every section and key it changes exists in `en.json` at the base;
+- every string it adds or changes keeps the HTML tags and placeholders of its English source, adds no link or markup entity the English lacks, has no stray `%` where the English takes arguments, adds no attribute-opening quote or event handler, template syntax, control or invisible character, domain name or email address, and is not blank where the English has text. Links and domains are looked for after entities are decoded, so `&#46;` and a full-width full stop count as a dot.
+
+Strings the pull request leaves unchanged are not checked again. Problems are annotated on their file without quoting the string, so a translation cannot write workflow commands into the log.
+
+When the check passes, the workflow approves the pull request at the checked commit and merges it, both as the user behind `TESTS_ACCESS_TOKEN`. The merge names the checked commit, so GitHub refuses it if the branch has moved on since. It leaves the pull request alone while anyone has changes requested on it, or when `lang/en.json` has changed on the base branch since the check. When the check fails, the workflow withdraws any approval it gave an earlier commit, leaving that user's own approvals alone, and leaves the pull request for a person. Without the token, the check still runs and a person merges.
+
+The token has to belong to a user with write access to the plugin: a workflow's own token can approve only where the organisation allows Actions to, and a merge made with it would not start [After merge](#after-merge)'s translation version bump. The merge does not wait for the plugin's other checks; where branch protection requires them, GitHub refuses the merge and a person merges once they pass.
+
+`scripts/python/check_translation_update.py` is the check, and runs locally as `python3 check_translation_update.py <base> <head>` in a plugin checkout.
 
 ### Codex review
 

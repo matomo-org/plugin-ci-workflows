@@ -43,8 +43,9 @@ export HOOK_SCRIPT="check_hook_sync.sh"
 # Jobs that cannot run outside a pull request. Callers subscribe to push and workflow_dispatch so
 # that one badge on their workflow reports the default branch, and the checklist gate reads a
 # description that only a pull request has -- so losing this condition fails every push run, on
-# the very badge the triggers exist to make trustworthy.
-export PULL_REQUEST_ONLY_JOBS="ai-checklist"
+# the very badge the triggers exist to make trustworthy. The translation review reads the pull
+# request's author and commits.
+export PULL_REQUEST_ONLY_JOBS="ai-checklist translation-review"
 
 # The invariants parse YAML with PyYAML. It happens to be present on ubuntu-24.04 today, but a
 # check that guards a fleet-wide workflow should not depend on what a runner image ships: it
