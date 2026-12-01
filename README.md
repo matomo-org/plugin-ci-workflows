@@ -415,7 +415,32 @@ The single `concurrency` group is right here, because every run of this workflow
 
 ### Translation review
 
-Reviews Weblate's translation pull requests in place of a person, who can check their markup and placeholders but not their wording in most languages. [Plugins CI](#plugins-ci) runs it on pull requests that Weblate opened from a branch of the plugin's own repository, and on no others; `skip-translation-review` turns it off.
+Reviews Weblate's translation pull requests in place of a person, who can check their markup and placeholders but not their wording in most languages. [Plugins CI](#plugins-ci) runs it on pull requests that Weblate opened from a branch of the plugin's own repository; `skip-translation-review` turns that off. Weblate usually opens them from its own fork instead, where a `pull_request` run gets no secrets, so a plugin reviews those with the wrapper below. The workflow itself only runs for pull requests opened by the `weblate` account from the plugin's repository or from a fork that account owns, whatever its caller says.
+
+```yaml
+# Save as .github/workflows/translation-review.yml.
+name: Translation Review
+
+on:
+  # nosec — runs no pull request code: the check reads Weblate's files as data, and only the merge job, which checks nothing out, gets the token
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: none
+
+jobs:
+  translation-review:
+    # Weblate's fork only (1607653 is the weblate account); Plugins CI reviews a branch of this repository.
+    if: ${{ github.event.pull_request.user.id == 1607653 && github.event.pull_request.head.repo.owner.id == 1607653 }}
+    uses: matomo-org/plugin-ci-workflows/.github/workflows/plugin-translation-review.yml@main
+    permissions:
+      contents: read
+    secrets:
+      approver-token: ${{ secrets.TESTS_ACCESS_TOKEN }}
+```
+
+`pull_request_target` runs the wrapper from the repository's default branch, whatever the pull request's base, so it reviews pull requests opened or updated after it merges there, and GitHub does not hold these runs for a maintainer's approval the way it holds a fork's `pull_request` runs.
 
 The check passes only when:
 
@@ -491,7 +516,7 @@ jobs:
 
 Name the two secrets rather than using `secrets: inherit` here: `inherit` would hand every secret the plugin repository can see to a workflow defined in another repository, and this one only needs those two.
 
-Two things differ from the other workflows in this catalogue. It is the only one triggered by `pull_request_target`, so the caller must keep that wrapper free of any step that checks out or runs pull request code. And it is the only one that runs with write permissions on the calling repository, which is why `main` here is protected — anyone who can change this file changes what runs with `issues: write` and `pull-requests: write` on every plugin pull request.
+Two things differ from the other workflows in this catalogue. It is one of two triggered by `pull_request_target`, with [translation review](#translation-review), so the caller must keep that wrapper free of any step that checks out or runs pull request code. And it is the only one that runs with write permissions on the calling repository, which is why `main` here is protected — anyone who can change this file changes what runs with `issues: write` and `pull-requests: write` on every plugin pull request.
 
 Who can start a review: the label is a trigger, not an authorisation check. Anyone with triage access or above on the calling repository can apply it, and the workflow does not test the labeller's permission. What it does enforce is `allowed-owners`, and the preflight step refuses pull requests from forks — failing closed when it cannot identify the repository — because this workflow never checks out fork code. A review therefore costs OpenAI credits at the discretion of anyone already trusted with triage on the repository.
 

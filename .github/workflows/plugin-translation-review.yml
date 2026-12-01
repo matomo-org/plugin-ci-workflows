@@ -3,7 +3,9 @@
 # but translation files, and every string it adds or changes keeps the HTML, placeholders, links and
 # entities of its English source; scripts/python/check_translation_update.py says exactly what is
 # compared. Anything else fails the check and is left for a person. plugin-ci.yml calls it on Weblate's
-# pull requests only.
+# pull requests from a branch of the plugin's repository; a plugin's translation-review.yml wrapper
+# calls it on pull_request_target for those from Weblate's fork, since a fork's pull_request run gets
+# no secrets.
 #
 # The approver token is only ever handed to the merge script, which reads the pull request through
 # the API and never checks out or runs anything from it. Merging with it, rather than with the
@@ -29,6 +31,9 @@ permissions: {}
 jobs:
   check:
     name: Check the translations
+    # 1607653 is the weblate account. Repeated from the callers, so a caller that drifts cannot hand
+    # the token to anyone else's pull request; the merge job runs only after this one.
+    if: ${{ github.event.pull_request.user.id == 1607653 && (github.event.pull_request.head.repo.full_name == github.repository || github.event.pull_request.head.repo.owner.id == 1607653) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
