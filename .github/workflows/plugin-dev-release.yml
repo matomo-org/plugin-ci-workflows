@@ -35,6 +35,11 @@ on:
         required: false
         type: number
         default: 45
+      release-spread-minutes:
+        description: "Delay a scheduled run, or one the branch sweep dispatched, by up to release-spread-minutes, from 0 to 60, before it checks out the branch, at a slot fixed by the repository and branch, so the fleet's tag pushes do not all arrive at once. A run whose branch has changed nothing since the tag of plugin.json's version has nothing to release and does not wait. A person's dispatch does not wait itself, but queues behind a run already waiting on that branch, and the branches the sweep dispatches for it wait as usual."
+        required: false
+        type: number
+        default: 20
       release-branch:
         description: "Release from this one branch instead of N.x-dev, with no check that plugin.json's major matches it. For a plugin that keeps a single branch and versions apart from Matomo, such as a bundle. Empty releases only from N.x-dev. Give a literal, quoted branch name: Plugins CI's release-date job fails on an expression."
         required: false
@@ -71,9 +76,10 @@ jobs:
       actions: write # approve the held checks on the release date pull request, re-run open pull requests' release date checks
       contents: write # push the release date branch and the tag, publish the release
       pull-requests: write # open and merge the release date pull request
-    # ci-wait-minutes, at most 45, plus the release and any earlier versions it finishes, and up to
-    # 30 minutes on the release date pull requests' required checks where auto-merge is not allowed.
-    timeout-minutes: 120
+    # ci-wait-minutes, at most 45, plus release-spread-minutes, at most 60, the release and any earlier
+    # versions it finishes, and up to 30 minutes on the release date pull requests' required checks
+    # where auto-merge is not allowed.
+    timeout-minutes: 180
     env:
       GITHUB_TOKEN: ${{ github.token }}
       GH_TOKEN: ${{ github.token }}
@@ -92,8 +98,48 @@ jobs:
             exit 1
           fi
 
+      # Every plugin's schedule fires in the same slot, and the branch sweep dispatches the other
+      # branches seconds later as github-actions[bot], so their tag pushes arrived all at once. This
+      # waits before the checkout, which takes the branch head after the wait, so nothing merged during
+      # it is left out of the tag. It runs on every run so that a bad value fails a hand dispatch too.
+      # github.actor rather than triggering_actor, which a re-run changes to whoever re-ran it.
+      - name: Spread automated releases
+        env:
+          AUTOMATED: ${{ github.event_name == 'schedule' || github.actor == 'github-actions[bot]' }}
+          SPREAD_MINUTES: ${{ inputs.release-spread-minutes }}
+          SLOT_KEY: ${{ github.repository }}@${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SPREAD_MINUTES" =~ ^0*[0-9]{1,2}$ ]] || (( 10#$SPREAD_MINUTES > 60 )); then
+            echo "::error::release-spread-minutes must be a whole number of minutes from 0 to 60, not $SPREAD_MINUTES."
+            exit 1
+          fi
+          if [[ "$AUTOMATED" != true ]]; then
+            echo "Started by a person, so not waiting."
+            exit 0
+          fi
+          # Most branches have nothing new since their last tag, and the wait is billed in private
+          # repositories, so those go straight on. Anything this cannot settle waits.
+          if version=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                "repos/$GITHUB_REPOSITORY/contents/plugin.json?ref=refs/heads/$GITHUB_REF_NAME" --jq .version 2>/dev/null) \
+              && [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] \
+              && changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$version...refs/heads/$GITHUB_REF_NAME" --jq '.files | length' 2>/dev/null) \
+              && [[ "$changed" == 0 ]]; then
+            echo "Nothing has changed since the $version tag, so there is nothing to release and no reason to wait."
+            exit 0
+          fi
+          window=$(( 10#$SPREAD_MINUTES * 60 ))
+          # The same slot every week, so a release's timing can be traced back to it.
+          offset=$(( 0x$(printf '%s' "$SLOT_KEY" | sha256sum | cut -c1-8) % (window + 1) ))
+          echo "Waiting ${offset}s of the ${window}s window before preparing the release."
+          sleep "$offset"
+
+      # The branch rather than the default, github.sha, which is the head when the run was triggered,
+      # before the wait above.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
 

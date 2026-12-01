@@ -12,6 +12,8 @@ if ! python3 -c 'import yaml' 2>/dev/null; then
 fi
 
 python3 - "$ROOT" <<'PY'
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -123,6 +125,69 @@ check(
     and all(
         steps_by_name[name].get("if") == "steps.prepare.outputs.publish_needed == 'true'" for name in ordered[2:]
     ),
+)
+spread = steps_by_name.get("Spread automated releases", {})
+check(
+    "automated releases wait before the checkout, so the release is decided on the head after the wait",
+    bool(spread) and bool(checkouts) and steps.index(spread) < steps.index(checkouts[0])
+    and (checkouts[0].get("with") or {}).get("ref") == "${{ github.ref }}",
+)
+check(
+    "the spread step runs on every run, and counts only a scheduled or swept run as automated",
+    "if" not in spread
+    and (spread.get("env") or {}).get("AUTOMATED")
+    == "${{ github.event_name == 'schedule' || github.actor == 'github-actions[bot]' }}",
+)
+
+
+# gh answers plugin.json's version with 6.0.1 and the files changed since that tag with CHANGED,
+# and fails when CHANGED is unset, as for a missing tag or an outage.
+GH_STUB = """gh() {
+  case "$*" in
+    *contents/plugin.json*) echo 6.0.1 ;;
+    *compare/6.0.1...refs/heads/6.x-dev*) [[ -n "${CHANGED:-}" ]] && echo "$CHANGED" ;;
+    *) return 1 ;;
+  esac
+}
+"""
+
+
+def run_spread(automated, minutes, changed=None):
+    env = {"PATH": os.environ["PATH"], "AUTOMATED": automated, "SPREAD_MINUTES": minutes,
+           "SLOT_KEY": "matomo-org/plugin-Example@6.x-dev",
+           "GITHUB_REPOSITORY": "matomo-org/plugin-Example", "GITHUB_REF_NAME": "6.x-dev"}
+    if changed is not None:
+        env["CHANGED"] = changed
+    result = subprocess.run(
+        ["bash", "-c", 'sleep() { echo "slept $1"; }\n' + GH_STUB + str(spread.get("run", ""))],
+        capture_output=True, text=True, env=env,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+code, out = run_spread("false", "60")
+check("a person's run does not wait", code == 0 and "slept" not in out)
+code, out = run_spread("true", "60")
+slept = [int(line.split()[1]) for line in out.splitlines() if line.startswith("slept ")]
+check("an automated run waits within the window", code == 0 and len(slept) == 1 and 0 <= slept[0] <= 3600)
+check("the slot is the same every run", run_spread("true", "60") == (code, out))
+code, out = run_spread("true", "60", changed="0")
+check("an automated run with nothing new since the tag does not wait", code == 0 and "slept" not in out)
+check("an automated run with changes since the tag waits", "slept " in run_spread("true", "60", changed="3")[1])
+check("an automated run waits when the tag or the API cannot be read", "slept " in run_spread("true", "60")[1])
+check("a zero window does not wait", run_spread("true", "0")[1].strip().endswith("slept 0"))
+check(
+    "an invalid window fails even a person's run",
+    all(run_spread("false", bad)[0] != 0 for bad in ["61", "abc", "", "1.5"]),
+)
+check(
+    "each repository and branch has its own slot",
+    "github.repository" in str((spread.get("env") or {}).get("SLOT_KEY"))
+    and "github.ref_name" in str((spread.get("env") or {}).get("SLOT_KEY")),
+)
+check(
+    "the timeout covers the longest CI wait, spread and date pull request wait together",
+    isinstance(release.get("timeout-minutes"), int) and release["timeout-minutes"] > 45 + 60 + 30,
 )
 check(
     "the date pull request is opened only after tagging",
