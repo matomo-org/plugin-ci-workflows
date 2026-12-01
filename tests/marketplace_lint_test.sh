@@ -100,10 +100,12 @@ plugin() {
   git -C "$dir" -c user.name=t -c user.email=t@example.invalid commit -q -m fixture
 }
 
+# shellcheck disable=SC2016 # the $ variables are PHP's, and must not be expanded by the shell
 CLEAN='<?php\nclass Fine { public function f(?int $a = null) { return $a; } }\n'
 # Reported by php -l since PHP 8.0, so the test means the same thing on any runner. The
 # implicitly nullable case the Marketplace actually rejected needs 8.4 and is covered below when
 # the local PHP is new enough.
+# shellcheck disable=SC2016 # as above
 DEPRECATED='<?php\nfunction late($a = 1, $b) { return $b; }\n'
 
 PHP_ON_PATH="$(command -v php)"
@@ -113,7 +115,7 @@ lints() {
   local description="$1" dir="$2" expected="$3" want_output="$4"
   local output status
   tests=$((tests + 1))
-  output="$(cd "$dir" && PATH="${LINT_PATH_PREFIX:-}$PATH" PHP_VERSION=test \
+  output="$(cd "$dir" && PATH="${LINT_PATH_PREFIX:-}$PATH" PHP_VERSION='test' \
     bash --noprofile --norc -eo pipefail "$WORK/lint.sh" 2>&1)"
   status=$?
   if [ "$status" != "$expected" ]; then
@@ -151,7 +153,7 @@ lints "a release with no PHP fails rather than passing quietly" "$WORK/nophp" 1 
 lints "a percent in the message is escaped" "$WORK/percent" 1 '%25'
 
 tests=$((tests + 1))
-output="$(cd "$WORK/deprecated" && PHP_VERSION=test bash --noprofile --norc -eo pipefail "$WORK/lint.sh" 2>&1)"
+output="$(cd "$WORK/deprecated" && PHP_VERSION='test' bash --noprofile --norc -eo pipefail "$WORK/lint.sh" 2>&1)"
 if [[ "$output" == *"$WORK"* ]] || [[ "$output" == */tmp/* ]]; then
   fail "no temporary path leaks into the output" "$output"
 else
