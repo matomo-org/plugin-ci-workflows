@@ -89,8 +89,8 @@ jobs:
           # either would pass every file without checking anything. `php -l` exits 0 on a
           # deprecation, so stderr is what decides, as it does on the Marketplace.
           php_lint() {
-            php -d error_reporting=-1 -d display_errors=0 -d display_startup_errors=0 \
-              -d log_errors=1 -d error_log= -l "$1" 2>&1 1>/dev/null
+            { php -d error_reporting=-1 -d display_errors=0 -d display_startup_errors=0 \
+              -d log_errors=1 -d error_log= -l "$1" >/dev/null; } 2>&1
           }
 
           tree=$(mktemp -d)
@@ -100,6 +100,7 @@ jobs:
           # result here says nothing about the plugin. The deprecation picked has been reported by
           # `php -l` since PHP 8.0, so the probe holds on every version this may be pointed at.
           printf '<?php\n' > "$tree/clean.php"
+          # shellcheck disable=SC2016 # $a and $b are PHP's, and must not be expanded by the shell
           printf '<?php\nfunction probe($a = 1, $b) {}\n' > "$tree/deprecated.php"
           noise=$(php_lint "$tree/clean.php" || true)
           if [ -n "$noise" ]; then
