@@ -354,9 +354,9 @@ jobs:
     with:
       workflows-ref: ${{ inputs.workflows-ref }}
 
-  # Only Weblate's pull requests, from a branch of the repository itself, so the approver token is
-  # never available to a fork. Callers already pass TESTS_ACCESS_TOKEN, the token plugin-after-merge.yml
-  # approves with.
+  # Only Weblate's pull requests from a branch of the repository itself. A fork's pull_request run gets
+  # no secrets, so Weblate's fork is reviewed by the plugin's pull_request_target wrapper instead (see
+  # README). Callers already pass TESTS_ACCESS_TOKEN, the token plugin-after-merge.yml approves with.
   translation-review:
     if: ${{ !inputs.skip-translation-review && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'weblate' && github.event.pull_request.head.repo.full_name == github.repository }}
     uses: matomo-org/plugin-ci-workflows/.github/workflows/plugin-translation-review.yml@main

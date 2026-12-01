@@ -329,6 +329,18 @@ for label, job, expected in [
         can_be_skipped(job) is expected,
     )
 
+# The translation review hands its approver token to whatever pull request reaches the merge job, and
+# its pull_request_target callers get that token for forks, so its own gate must not rely on theirs.
+with open(os.path.join(os.path.dirname(workflow_path), 'plugin-translation-review.yml')) as handle:
+    review_jobs = (yaml.safe_load(handle) or {}).get('jobs') or {}
+review_gate = ''.join(str((review_jobs.get('check') or {}).get('if', '')).split())
+check("the translation review checks only the weblate account's pull requests",
+      'github.event.pull_request.user.id==1607653&&' in review_gate)
+check("the translation review checks only the plugin's own branches or the weblate account's fork",
+      '(github.event.pull_request.head.repo.full_name==github.repository||github.event.pull_request.head.repo.owner.id==1607653)' in review_gate)
+check("the translation review merges only after that check",
+      (review_jobs.get('merge') or {}).get('needs') == 'check' and 'needs.check.result' in str(review_jobs['merge'].get('if', '')))
+
 print()
 print(f"{tests} tests, {len(failures)} failures")
 sys.exit(1 if failures else 0)

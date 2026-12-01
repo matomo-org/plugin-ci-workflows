@@ -113,10 +113,14 @@ check 'withdraws approval 2' 'reviews/2/dismissals' 1
 check 'neither approves nor merges when the check fails' 'event=APPROVE\|/merge' 0
 
 for pr in 'open ccccccc weblate matomo-org/plugin-Demo' 'closed aaaaaaa weblate matomo-org/plugin-Demo' \
-    'open aaaaaaa someone matomo-org/plugin-Demo' 'open aaaaaaa weblate someone/plugin-Demo'; do
-    run success STUB_PR="$pr"
+    'open aaaaaaa someone matomo-org/plugin-Demo' 'open aaaaaaa weblate someone/plugin-Demo' \
+    'open aaaaaaa someone someone/plugin-Demo' 'open aaaaaaa weblate null' 'open aaaaaaa weblate weblatex/plugin-Demo'; do
+    run success STUB_PR="$pr 6.x-dev"
     check "leaves alone: $pr" 'event=APPROVE\|/merge' 0
 done
+
+run success STUB_PR='open aaaaaaa weblate weblate/plugin-Demo 6.x-dev'
+check "merges from the author's fork" "/merge -f sha=$HEAD" 1
 
 run success STUB_MERGE_FAILS=1
 if grep -q '^::warning::#7 passed the translation check, but could not be merged' "$WORK/out"; then
