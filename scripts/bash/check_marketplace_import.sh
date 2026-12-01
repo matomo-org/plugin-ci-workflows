@@ -156,7 +156,12 @@ for version in "$@"; do
         echo "::warning::Could not read the Matomo version $version requires from its plugin.json, so whether it reached the Marketplace was not checked."
         continue
     fi
-    deadline=$(( $(pushed_at "$version") + GRACE_SECONDS ))
+    # The tag this run pushed gets the whole grace period from now, since the commit it tags can be older.
+    if [[ "$version" == "$NEW_TAG" ]]; then
+        deadline=$(( $(date +%s) + GRACE_SECONDS ))
+    else
+        deadline=$(( $(pushed_at "$version") + GRACE_SECONDS ))
+    fi
     # Only a tag whose import time had passed before this check is re-sent.
     overdue=false
     (( $(date +%s) >= deadline )) && [[ "$version" != "$NEW_TAG" ]] && overdue=true

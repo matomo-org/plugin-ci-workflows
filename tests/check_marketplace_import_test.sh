@@ -124,6 +124,9 @@ check "a person's run does not re-send a tag pushed within the grace period" '[[
 RESEND=true NEW_TAG=6.0.1 run missing 6.0.1
 check "a person's run never re-sends the tag it pushed itself" '[[ $code != 0 ]] && ! resent'
 
+GRACE=300 NEW_TAG=6.0.1 run missing,listed 6.0.1
+check "the tag this run pushed is polled from now, though its commit is older" '[[ $code == 0 ]] && [[ $(cat "$WORK/calls") == 2 ]]'
+
 RESEND=true run missing,listed 6.0.1
 check "a person's run re-sends a missing version once and then passes" \
     '[[ $code == 0 ]] && resent && grep -q "after its tag was re-sent" "$WORK/out"'
