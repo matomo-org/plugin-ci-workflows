@@ -41,6 +41,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip-marketplace-lint:
+        description: "Do not lint the release files the way the Marketplace does before publishing"
+        required: false
+        type: boolean
+        default: false
       skip-compatibility:
         description: "Do not compile the plugin's stylesheets and templates against its minimum and maximum Matomo"
         required: false
@@ -62,7 +67,7 @@ on:
         type: boolean
         default: false
 
-      # --- pass-through, named per check because four of them take a php-version ---
+      # --- pass-through, named per check because five of them take a php-version ---
       phpcs-php-version:
         description: "PHP version for the PHPCS run. PHPCS needs at least 7.4, so matomo5_min_php is too low."
         required: false
@@ -108,6 +113,11 @@ on:
         required: false
         type: string
         default: ''
+      marketplace-lint-php-version:
+        description: "PHP version for the Marketplace lint. Accepts a major.minor version such as 8.4, or one of the shared aliases."
+        required: false
+        type: string
+        default: 'matomo6_max_php'
       timezone-regression-exempt:
         description: "Why this plugin needs no timezone regression suite although the timezone check found date or site-timezone logic. Empty means it is not exempt."
         required: false
@@ -323,6 +333,17 @@ jobs:
       php-version: ${{ inputs.min-php-lint-php-version }}
       scripts-ref: ${{ inputs.scripts-ref }}
       workflows-ref: ${{ inputs.workflows-ref }}
+
+  # The Marketplace refuses a release whose files print anything under php -l, deprecations
+  # included, and nothing else here runs on a PHP new enough to see the newest of them.
+  marketplace-lint:
+    if: ${{ !inputs.skip-marketplace-lint }}
+    uses: matomo-org/plugin-ci-workflows/.github/workflows/plugin-marketplace-lint.yml@main
+    permissions:
+      contents: read
+    with:
+      php-version: ${{ inputs.marketplace-lint-php-version }}
+      scripts-ref: ${{ inputs.scripts-ref }}
 
   license-check:
     if: ${{ !inputs.skip-license-check }}
