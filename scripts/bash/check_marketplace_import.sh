@@ -77,20 +77,23 @@ else:
 PY
 }
 
-# When the tag reached GitHub, as near as can be read: the later of its commit and its release.
+# When the tag was made: an annotated tag's own date, or the date of the commit the workflow made
+# just before tagging it. Not its release's, which a run publishing an older tag sets to now.
 pushed_at() {
-    local commit_time release_time
-    commit_time=$(git log -1 --format=%ct "refs/tags/$1^{commit}" 2>/dev/null || echo 0)
-    release_time=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$1" --jq '.published_at | fromdateiso8601' 2>/dev/null || echo 0)
-    echo $(( commit_time > release_time ? commit_time : release_time ))
+    local created
+    created=$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/$1" 2>/dev/null)
+    echo "${created:-0}"
 }
 
-# Polls until the version is listed or the deadline passes, and prints the last state.
+# Polls until the version is listed or the deadline passes, and prints the last state. An unreadable
+# listing is tried three times even past the deadline, so one failed request does not fail the run.
 wait_for() {
-    local version="$1" major="$2" deadline="$3" state
+    local version="$1" major="$2" deadline="$3" state unknown_tries=0
     while :; do
         state=$(marketplace_state "$version" "$major")
-        if [[ "$state" != missing && "$state" != unknown ]] || (( $(date +%s) >= deadline )); then
+        [[ "$state" == unknown ]] && unknown_tries=$((unknown_tries + 1))
+        if [[ "$state" != missing && "$state" != unknown ]] \
+            || { (( $(date +%s) >= deadline )) && [[ "$state" == missing || unknown_tries -ge 3 ]]; }; then
             echo "$state"
             return
         fi
@@ -103,11 +106,20 @@ wait_for() {
 resend() {
     local version="$1" release_id="" make_latest=false object
     object=$(git rev-parse "refs/tags/$version") || return 1
-    if release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version" --jq .id 2>/dev/null); then
-        [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)" == "$version" ]] \
-            && make_latest=true
-    else
-        release_id=""
+    local lookup latest
+    # Only a 404 means there is no release: deleting the tag drafts the release, which a lookup that
+    # merely failed would leave unpublished.
+    if lookup=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version" --jq .id 2>&1); then
+        release_id="$lookup"
+        if latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
+            [[ "$latest" == "$version" ]] && make_latest=true
+        elif [[ "$latest" != *"(HTTP 404)"* ]]; then
+            echo "::error::Could not look up the latest GitHub Release, so the $version tag was not re-sent. Run the workflow again to retry."
+            return 1
+        fi
+    elif [[ "$lookup" != *"(HTTP 404)"* ]]; then
+        echo "::error::Could not look up the GitHub Release for $version, so its tag was not re-sent. Run the workflow again to retry."
+        return 1
     fi
     pending_tag="$version"
     if ! git push --quiet origin ":refs/tags/$version"; then
@@ -150,7 +162,8 @@ for version in "$@"; do
     (( $(date +%s) >= deadline )) && [[ "$version" != "$NEW_TAG" ]] && overdue=true
     state=$(wait_for "$version" "$major" "$deadline")
     case "$state" in
-        listed|superseded) echo "$PLUGIN_NAME $version is on the Marketplace."; continue ;;
+        listed) echo "$PLUGIN_NAME $version is on the Marketplace."; continue ;;
+        superseded) echo "$PLUGIN_NAME $version was not found, but a later version is on the Marketplace."; continue ;;
         absent) echo "$PLUGIN_NAME is not on the Marketplace, so $version was not checked."; continue ;;
         unknown)
             echo "::error::Could not read the Marketplace listing for $PLUGIN_NAME, so whether $version reached it is unknown. Run the workflow again later to check."
