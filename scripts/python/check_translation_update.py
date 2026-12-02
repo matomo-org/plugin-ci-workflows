@@ -188,6 +188,13 @@ def placeholders(text, pattern):
     return found, "%" in rest
 
 
+# Elements whose content is code or is not parsed as markup, so a tag the translation already has cannot vouch
+# for what is put inside it.
+RAW_TEXT = re.compile(
+    r"</?(?:script|style|iframe|noembed|noframes|noscript|object|plaintext|template|textarea|title|xmp)\b", re.I
+)
+
+
 def markup(text):
     # <br>, <br/> and <br /> are the same tag.
     tags = Counter(SELF_CLOSE.sub(">", " ".join(tag.split())) for tag in TAG.findall(text))
@@ -240,8 +247,18 @@ def marks_between_words(text):
     return Counter(MARK_BETWEEN_WORDS.findall(unescaped(text).translate(FULL_WIDTH_ASCII)))
 
 
-def problems(translation, source):
-    """Yields why a translation cannot ship in place of its English source."""
+def problems(translation, source, previous=None):
+    """Yields why a translation cannot ship in place of its English source.
+
+    previous is the translation the merge base already ships for the same key, if any. A domain, URL or tag that
+    matches it, such as a localised example domain, is not reported again. Placeholders, which can break the page,
+    and checks that find only a marker, such as an override character, "{{" or "javascript:", stay against the
+    English, as a kept marker would let anything be put after it.
+    """
+    if previous is not None and not previous.strip():
+        previous = None
+    known = previous or ""
+
     pattern = FORMAT if placeholders(source, ARGUMENT)[0] else PERCENT
     expected, _ = placeholders(source, pattern)
     found, stray = placeholders(translation, pattern)
@@ -250,7 +267,8 @@ def problems(translation, source):
     elif stray and expected:
         yield "has a % that is neither a placeholder nor written as %%"
     tags, loose = markup(translation)
-    if tags != markup(source)[0]:
+    known_tags = previous is not None and tags == markup(previous)[0] and not any(RAW_TEXT.match(tag) for tag in tags)
+    if tags != markup(source)[0] and not known_tags:
         yield "has different HTML tags or attributes from the English"
     if loose:
         yield "has a < that starts markup outside a tag the English has"
@@ -261,7 +279,7 @@ def problems(translation, source):
         yield "has an event handler or other risky attribute, which the English does not"
     if unsafe_entities(translation) - unsafe_entities(source):
         yield "has an HTML entity for a markup character that the English does not"
-    if urls(translation) - urls(source):
+    if urls(translation) - (urls(source) | {url for url in urls(known) if not SCRIPT_SCHEME.match(url)}):
         yield "has a link or URL scheme that the English does not"
     if occurrences(TEMPLATE, translation) - occurrences(TEMPLATE, source):
         yield "has template syntax that the English does not"
@@ -271,7 +289,7 @@ def problems(translation, source):
         yield "has an invisible or text-reordering character that the English does not"
     if marks_between_words(translation) - marks_between_words(source):
         yield "has a direction mark between two words with no space beside it, which the English does not"
-    if domains(translation) - domains(source):
+    if domains(translation) - (domains(source) | domains(known)):
         yield "has a domain name or email address that the English does not"
     if source.strip() and not translation.strip():
         yield "is empty, so it shows as blank instead of the English"
@@ -325,7 +343,7 @@ def check_file(name, merge_base, head, source, report):
             if key not in source[section]:
                 report.error(name, "Adds or changes a key that %s at the base does not have." % SOURCE_FILE, line)
                 continue
-            for problem in problems(value, source[section][key]):
+            for problem in problems(value, source[section][key], before.get(section, {}).get(key)):
                 report.error(name, "%s_%s %s." % (section, key, problem), line)
 
 
