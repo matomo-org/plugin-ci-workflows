@@ -145,7 +145,7 @@ expect 0 'markup the translation already ships' "$(fr NoArgs 'Fait <b>vite</b>')
 expect 1 'markup added to a translation that has none' "$(fr NoArgs 'Fait')" "$(fr NoArgs 'Fait <b>vite</b>')"
 expect 1 'markup added to a translation that was blank' "$(fr NoArgs ' ')" "$(fr NoArgs 'Fait <b>vite</b>')"
 expect 1 'placeholders the translation already gets wrong' "$(fr Percent 'Vu %s %s fois')" "$(fr Percent 'Visité %s %s fois')"
-expect 1 'tags missing from a translation that was blank' "$(fr Link ' ')" "$(fr Link 'Voir la %1$sFAQ%2$s ou l’aide.')"
+expect 1 'tags missing from a translation that was blank' "$(fr Link ' ')" "$(fr Link 'Voir la %1$sFAQ%2$s ou notre aide.')"
 expect 1 'a script scheme the translation already ships' "$(fr NoArgs 'Fait javascript:a')" "$(fr NoArgs 'Fait javascript:b')"
 expect 1 'an attribute swapped for another the translation already ships' "$(fr NoArgs 'Fait" title=a')" "$(fr NoArgs 'Fait" data-x=b')"
 expect 0 'a link the translation already ships' "$(fr NoArgs 'Fait, voir https://ornek.com/aide')" "$(fr NoArgs 'Terminé, voir https://ornek.com/aide')"
