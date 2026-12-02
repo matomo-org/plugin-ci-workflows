@@ -23,6 +23,7 @@ EN='{"Demo": {
   "Two": "%1$s of %2$s",
   "Plain": "Source & stack trace",
   "Url": "Use http://www.example.com as the home page",
+  "Site": "Your account at sentry.io",
   "Scheme": "Start with http:// or https:// please",
   "Quoted": "Click \"Save\"",
   "Percent": "%s visits",
@@ -93,6 +94,13 @@ expect 0 'a URL in CJK brackets' "$BASE" "$(fr Url '使用（http://www.example.
 expect 0 'abbreviations that look like domains' "$BASE" "$(fr NoArgs 'Ferdig, f.eks. t.ex. gj.sn. m.sh.')"
 expect 0 'the English domain beside placeholders' "$BASE" "$(fr Link 'Voir %1$sFAQ%2$s ou <a href="https://matomo.org/faq/" rel="noreferrer">aide</a> sur %1$smatomo.org%2$s.')"
 expect 0 'a right-to-left mark the English also has' "$BASE" "$(fr Mark $'Fait‏')"
+# Right-to-left text needs direction marks to place Latin words and punctuation.
+expect 0 'a right-to-left mark the English does not have' "$BASE" "$(fr NoArgs $'API\u200f בוצע')"
+expect 0 'a left-to-right mark and an Arabic letter mark' "$BASE" "$(fr NoArgs $'تم\u200e \u061cتم')"
+# Prefixes and particles are written onto a word in Hebrew, Arabic and Korean.
+expect 0 'the English domain with a Hebrew prefix' "$BASE" "$(fr Site 'החשבון שלך ב-sentry.io')"
+expect 0 'the English domain with an Arabic prefix' "$BASE" "$(fr Site 'حسابك وsentry.io')"
+expect 0 'the English domain with a Korean particle' "$BASE" "$(fr Site 'sentry.io의 계정')"
 expect 0 'a quoted menu name before "=>", translated' "$BASE" "$(fr Menu 'Vai a "Plugin => Aggiungi nuovo"')"
 expect 1 'a second quoted name before "="' "$BASE" "$(fr Menu 'Vai a "Plugin => Aggiungi" onclick="x"')"
 expect 0 'zero-width joiners, which Persian and Indic spelling need' "$BASE" "$(fr NoArgs $'می‌شود क्‍ष')"
@@ -129,6 +137,32 @@ expect 1 'template syntax' "$BASE" "$(fr NoArgs '{{ constructor }}')"
 expect 1 'a control character' "$BASE" "$(fr NoArgs $'Fait\x1b[31m')"
 expect 1 'a C1 control character' "$BASE" "$(fr NoArgs $'Fait\u009b31m')"
 expect 1 'a right-to-left override' "$BASE" "$(fr NoArgs $'Fait ‮moc.live')"
+expect 1 'a right-to-left embedding' "$BASE" "$(fr NoArgs $'Fait \u202bmoc.live')"
+expect 1 'a new domain with a Hebrew prefix' "$BASE" "$(fr NoArgs 'בוצע, ראו ב-evil-site.com')"
+expect 1 'a right-to-left mark that turns a domain around' "$BASE" "$(fr NoArgs $'בוצע com\u200f.evil-site')"
+expect 1 'a right-to-left mark that turns an accented domain around' "$BASE" "$(fr NoArgs $'בוצע com\u200f.évil-site')"
+expect 1 'a Hangul letter after an @' "$BASE" "$(fr Site 'support@가sentry.io')"
+expect 1 'a Hangul letter after a hyphen in a host' "$BASE" "$(fr Site 'evil-가sentry.io')"
+expect 1 'a Malayalam letter that passes for an o' "$BASE" "$(fr NoArgs 'Voir evil.iഠ')"
+expect 1 'a Malayalam letter before the English domain' "$BASE" "$(fr Site 'Voir ഠsentry.io')"
+expect 1 'a right-to-left mark inside a URL' "$BASE" "$(fr Url $'Utilisez http://www.example.com\u200f/evil comme accueil')"
+expect 0 'a right-to-left mark before a full stop and a space' "$BASE" "$(fr NoArgs $'API\u200f. Matomo')"
+expect 1 'a right-to-left mark before a hyphen in a domain' "$BASE" "$(fr Site $'בוצע sentry.io\u200f-evil')"
+expect 1 'a right-to-left mark before a digit after a domain' "$BASE" "$(fr Site $'בוצע sentry.io\u200f2')"
+expect 0 'the English domain with a Hebrew prefix after a placeholder' "$BASE" "$(fr Link 'Voir la %1$sFAQ%2$sב-matomo.org ou <a href="https://matomo.org/faq/" rel="noreferrer">aide</a>.')"
+expect 1 'a Hebrew vav, which passes for an l, before the English domain' "$BASE" "$(fr Site 'Voir ו-sentry.io')"
+expect 1 'a Hebrew samekh, which passes for an o, before the English domain' "$BASE" "$(fr Site 'Voir סsentry.io')"
+expect 1 'an Arabic heh, which passes for an o, before the English domain' "$BASE" "$(fr Site 'Voir هsentry.io')"
+expect 1 'an Arabic alef, which passes for an l, before the English domain' "$BASE" "$(fr Site 'Voir اsentry.io')"
+expect 1 'an Arabic tatweel, which passes for an underscore, before the English domain' "$BASE" "$(fr Site 'Voir ـsentry.io')"
+expect 1 'a Hebrew samekh at the start of a prefix before the English domain' "$BASE" "$(fr Site 'Voir סבsentry.io')"
+expect 1 'a pointed samekh before a Hebrew prefix' "$BASE" "$(fr Site $'Voir ס\u05b8בsentry.io')"
+expect 1 'a Hebrew zayin, which is not a prefix, before the English domain' "$BASE" "$(fr Site 'Voir זsentry.io')"
+expect 1 'a right-to-left mark before an underscore after a domain' "$BASE" "$(fr Site $'Voir sentry.io\u200f_evil')"
+expect 1 'a right-to-left mark and a hair space that turn a domain around' "$BASE" "$(fr NoArgs $'בוצע com\u200f\u200a.evil-site')"
+expect 1 'a host with a Hangul label' "$BASE" "$(fr Site 'login.가sentry.io')"
+expect 1 'a Hangul letter before a top-level domain' "$BASE" "$(fr NoArgs 'paypal가.kr')"
+expect 1 'a Cyrillic letter written onto the English domain' "$BASE" "$(fr Site 'Ваш аккаунт оsentry.io')"
 expect 1 'a zero-width space' "$BASE" "$(fr NoArgs $'Fa​it')"
 expect 1 'a bare domain' "$BASE" "$(fr NoArgs 'Fait, voir evil-site.com')"
 expect 1 'an email address' "$BASE" "$(fr NoArgs 'Fait, écrivez à support@evil.example')"
@@ -198,6 +232,14 @@ if [[ "$(grep -c '^::error file=lang/fr.json::' "$WORK/out")" != 2 ]]; then
     fail "expected one annotation per problem: $(tr '\n' ' ' < "$WORK/out")"
 else
     echo "ok - each problem is annotated on its file"
+fi
+
+# A problem is annotated on its string's line in a file written one string to a line, as Weblate's are.
+run_check "$BASE" $'{\n    "Demo": {\n        "Plain": "Source",\n        "NoArgs": "Voir evil-site.com"\n    }\n}'
+if [[ "$(grep -c '^::error file=lang/fr.json,line=4::' "$WORK/out")" != 1 ]]; then
+    fail "expected the problem on line 4: $(tr '\n' ' ' < "$WORK/out")"
+else
+    echo "ok - a problem is annotated on its line"
 fi
 
 if (( failures > 0 )); then
