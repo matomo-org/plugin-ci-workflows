@@ -108,6 +108,9 @@ jobs:
       - name: Check the minimum PHP lint
         run: bash tests/min_php_lint_test.sh
 
+      - name: Check the Marketplace lint
+        run: bash tests/marketplace_lint_test.sh
+
       - name: Check the vendored dependencies update
         run: bash tests/vendored_deps_update_test.sh
 
@@ -125,6 +128,29 @@ jobs:
 
       - name: Check the compatibility test generator
         run: bash tests/compatibility_checks_test.sh
+
+  # The runner's PHP predates the deprecation that motivated the Marketplace lint, so the main
+  # job only proves the mechanism. This proves the case itself, and fails rather than skips it.
+  marketplace-lint-php84:
+    name: Marketplace lint on PHP 8.4
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the YAML parser the test needs
+        run: python3 -c 'import yaml' || { sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml; }
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Check the Marketplace lint
+        env:
+          REQUIRE_PHP84_CASE: '1'
+        run: bash tests/marketplace_lint_test.sh
 
   codex-review-invariants:
     name: Codex review invariants

@@ -1,0 +1,165 @@
+# Lints the plugin's release file set the way the Marketplace does before it publishes a release.
+#
+# plugins.matomo.org runs `php -l` over every PHP file in the release archive outside `vendor`
+# directories and refuses the release when any file writes anything to stderr. On a recent PHP that
+# includes compile-time deprecations -- an implicitly nullable parameter (`Type $x = null`) is
+# enough -- so a tag can pass every check here and still never be published.
+#
+# Nothing else in CI sees these. Core's error handler logs a deprecation rather than failing the
+# test that triggered it, PHPStan and PHPCS run on the oldest supported PHP, where the newest
+# deprecations do not exist yet, and the minimum PHP lint only covers `vendor/prefixed`.
+
+name: Marketplace PHP lint
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        description: "PHP version to lint against. Accepts a major.minor version such as 8.4, or one of the shared aliases. Defaults to the newest PHP the plugin can run on, so a release is checked against at least what the Marketplace runs."
+        required: false
+        type: string
+        default: 'matomo6_max_php'
+      scripts-ref:
+        description: "Ref of matomo-org/github-action-tests to take the version resolver from. Pinning this workflow does not pin that: pass a SHA from that repository, which is a different repository with different SHAs."
+        required: false
+        type: string
+        default: 'main'
+
+permissions:
+  contents: read
+
+jobs:
+  marketplace-lint:
+    name: Lint release files as the Marketplace does
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Check out github-action-tests repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/github-action-tests
+          ref: ${{ inputs.scripts-ref }}
+          path: .github-action-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          persist-credentials: false
+
+      - name: Resolve the PHP version
+        id: resolve
+        shell: bash
+        env:
+          PHP_VERSION_INPUT: ${{ inputs.php-version }}
+          SCRIPTS_REF: ${{ inputs.scripts-ref }}
+          SCRIPTS_CHECKOUT: .github-action-tests-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          # resolve_php_version.sh turns an alias into a version and passes anything else through
+          # unchanged, so an alias it does not know -- a Matomo major newer than its table --
+          # would arrive at setup-php verbatim. Fail on it here rather than there.
+          ALIAS_RESOLVER="$SCRIPTS_CHECKOUT/scripts/bash/resolve_php_version.sh"
+          if [ ! -f "$ALIAS_RESOLVER" ]; then
+            echo "::error::scripts-ref '$SCRIPTS_REF' does not carry scripts/bash/resolve_php_version.sh."
+            exit 1
+          fi
+          version=$("$ALIAS_RESOLVER" "$PHP_VERSION_INPUT")
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$PHP_VERSION_INPUT' is not a usable PHP version. Pass a major.minor version such as 8.4, or a shared alias the table knows."
+            exit 1
+          fi
+          rm -rf "$SCRIPTS_CHECKOUT"
+
+          echo "Linting against PHP $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: ${{ steps.resolve.outputs.version }}
+          coverage: none
+
+      - name: Lint
+        shell: bash
+        env:
+          PHP_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          # Every setting is passed explicitly. The runner's php.ini excludes E_DEPRECATED from
+          # error_reporting, and without log_errors nothing reaches stderr at all, so inheriting
+          # either would pass every file without checking anything. `php -l` exits 0 on a
+          # deprecation, so stderr is what decides, as it does on the Marketplace.
+          php_lint() {
+            { php -d error_reporting=-1 -d display_errors=0 -d display_startup_errors=0 \
+              -d log_errors=1 -d error_log= -l "$1" >/dev/null; } 2>&1
+          }
+
+          tree=$(mktemp -d)
+          trap 'rm -rf "$tree"' EXIT
+
+          # A clean file must stay silent and a known deprecation must be reported, or a green
+          # result here says nothing about the plugin. The deprecation picked has been reported by
+          # `php -l` since PHP 8.0, so the probe holds on every version this may be pointed at.
+          printf '<?php\n' > "$tree/clean.php"
+          # shellcheck disable=SC2016 # $a and $b are PHP's, and must not be expanded by the shell
+          printf '<?php\nfunction probe($a = 1, $b) {}\n' > "$tree/deprecated.php"
+          noise=$(php_lint "$tree/clean.php" || true)
+          if [ -n "$noise" ]; then
+            escaped="${noise//%/%25}"
+            echo "::error::PHP $PHP_VERSION writes to stderr even for an empty file, so every file would fail:%0A${escaped//$'\n'/%0A}"
+            exit 1
+          fi
+          if [ -z "$(php_lint "$tree/deprecated.php" || true)" ]; then
+            echo "::error::PHP $PHP_VERSION did not report a known deprecation, so this lint could not detect one."
+            exit 1
+          fi
+          rm -f "$tree/clean.php" "$tree/deprecated.php"
+
+          # The archive rather than the working tree: it honours export-ignore and leaves out
+          # submodules, as the release archive the Marketplace downloads does, and nothing
+          # untracked -- a helper checkout, a composer install -- can be mistaken for the plugin.
+          if ! git archive --format=tar HEAD | tar -xf - -C "$tree"; then
+            echo "::error::Could not export HEAD with git archive."
+            exit 1
+          fi
+
+          # Collected rather than streamed: the exit status of a process substitution is
+          # discarded, so a find that failed partway would leave a green check over a partial
+          # tree.
+          listing=$(mktemp)
+          if ! find "$tree" -type f -regex '.*\.php[345]?' -not -path '*/vendor/*' -print0 > "$listing"; then
+            echo "::error::Could not list the PHP files in the release archive."
+            exit 1
+          fi
+
+          status=0
+          files=0
+          while IFS= read -r -d '' path; do
+            files=$(( files + 1 ))
+            file="${path#"$tree"/}"
+            rc=0
+            error=$(php_lint "$path") || rc=$?
+            if [ "$rc" -ne 0 ] || [ -n "$error" ]; then
+              error="${error//"$tree"\//}"
+              # % first: GitHub unescapes %25 too, so escaping newlines first would let a literal
+              # %0A in the message come back out as a real newline.
+              escaped="${error//%/%25}"
+              echo "::error file=${file}::${escaped//$'\n'/%0A}"
+              status=1
+            fi
+          done < "$listing"
+          rm -f "$listing"
+
+          # A plugin always ships PHP, so an empty list means the export or the filter is wrong,
+          # not that there was nothing to check.
+          if [ "$files" -eq 0 ]; then
+            echo "::error::The release archive contains no PHP files outside vendor, so nothing was linted."
+            exit 1
+          fi
+          echo "Linted $files file(s) against PHP $PHP_VERSION."
+
+          if [ "$status" -ne 0 ]; then
+            echo "The Marketplace refuses a release when php -l prints anything for any of its files,"
+            echo "deprecations included. For an implicitly nullable parameter, declare the type"
+            echo "nullable: ?Type \$x = null."
+          fi
+          exit "$status"
