@@ -41,12 +41,27 @@ jobs:
     env:
       WORKFLOWS_DIR: .plugin-ci-workflows-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      # Read as data only: nothing from the pull request is run.
+      # The checker reads only git objects, so the pull request's commits are fetched rather than
+      # checked out: under pull_request_target none of a fork's files reach the disk, and checkout
+      # keeps refusing a fork's head there.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch the pull request's commits
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A private plugin can only be fetched with the token. git asks the helper, which reads the
+          # runner-masked token itself, so no value derived from it needs masking.
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=credential.https://github.com.helper
+          export GIT_CONFIG_VALUE_0="!f() { echo username=x-access-token; echo \"password=\$GITHUB_TOKEN\"; }; f"
+          git fetch --no-tags --quiet origin "$HEAD_SHA"
 
       - name: Check out plugin-ci-workflows repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
