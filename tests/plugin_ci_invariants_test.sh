@@ -340,6 +340,22 @@ check("the translation review checks only the plugin's own branches or the webla
       '(github.event.pull_request.head.repo.full_name==github.repository||github.event.pull_request.head.repo.owner.id==1607653)' in review_gate)
 check("the translation review merges only after that check",
       (review_jobs.get('merge') or {}).get('needs') == 'check' and 'needs.check.result' in str(review_jobs['merge'].get('if', '')))
+# The fork wrappers run it on pull_request_target, where a fork's files must never reach the disk.
+review_checkouts = [
+    step for job in review_jobs.values() for step in (job.get('steps') or [])
+    if str(step.get('uses', '')).startswith('actions/checkout@')
+]
+check("the translation review checks out nothing from the pull request",
+      bool(review_checkouts) and all(
+          not {'ref', 'repository', 'allow-unsafe-pr-checkout'} & set(step.get('with') or {})
+          for step in review_checkouts
+          if (step.get('with') or {}).get('repository') != 'matomo-org/plugin-ci-workflows'
+      ))
+check("the translation review's checkouts do not persist credentials",
+      all((step.get('with') or {}).get('persist-credentials') is False for step in review_checkouts))
+check("the translation review's check job has only a read-only token and no secrets",
+      (review_jobs.get('check') or {}).get('permissions') == {'contents': 'read'}
+      and 'secrets.' not in str(review_jobs.get('check')))
 
 print()
 print(f"{tests} tests, {len(failures)} failures")
