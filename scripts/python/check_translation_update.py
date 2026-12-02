@@ -24,6 +24,8 @@ LANG_FILE = re.compile(r"lang/[a-z]{2,3}(?:[-_][A-Za-z0-9]+)*\.json")
 SOURCE_FILE = "lang/en.json"
 # What can be printed of a file name or key: anything else stands in as a placeholder.
 PRINTABLE = re.compile(r"[A-Za-z0-9_./-]{1,200}")
+# A key at the start of a line, and the { that makes it a section, or nothing when the { is on the next line.
+KEY_LINE = re.compile(r'\s*("(?:[^"\\]|\\.)*")\s*:\s*(\{|$)?')
 # Translator::translate() runs vsprintf when it is given arguments, which throws on any other %.
 # FORMAT is what vsprintf reads, flags, width and precision included; strings whose English takes
 # no arguments are never formatted, so for those PERCENT keeps "100 % fait" from reading as "% f".
@@ -55,7 +57,11 @@ TEMPLATE = re.compile(r"\{\{|\{%|\$\{")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 # Characters that do not show, or that reorder the text around them, so what a reader sees is not what
 # is there. The zero-width joiner and non-joiner are left out: Persian and Indic spelling needs them.
-INVISIBLE = re.compile(r"[؜​‎‏‪-‮⁠-⁩﻿]")
+# So are the left-to-right, right-to-left and Arabic letter marks, which right-to-left text needs to
+# place Latin words and punctuation. They reorder only the punctuation and spaces beside them, which
+# MARK_BETWEEN_WORDS covers where that could show a domain.
+DIRECTION_MARKS = "؜‎‏"
+INVISIBLE = re.compile(r"[​‪-‮⁠-⁩﻿]")
 # A domain name, on its own or in an email address, which reads as somewhere to go even without a link.
 # A name of one or two characters is an abbreviation such as "f.eks." or "t.ex.", or a format such as
 # "h.mm.ss", unless its top-level domain is one that short links use. Both are alternatives in the one
@@ -71,8 +77,25 @@ NOT_CJK = r"[^\W_⺀-鿿가-힯豈-﫿ｦ-ﾟ]"
 FULL_STOP = re.compile(r"(?<=%s)[。．｡․﹒](?=%s)" % (NOT_CJK, NOT_CJK))
 # Full-width Latin letters, digits and symbols, which IDNA reads as ASCII. "．" is left to FULL_STOP.
 FULL_WIDTH_ASCII = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F) if code != 0xFF0E}
-# INVISIBLE, plus the soft hyphen and the joiners it allows, none of which shows inside a domain.
-HIDDEN = re.compile(INVISIBLE.pattern[:-1] + "­‌‍]")
+# INVISIBLE, plus the soft hyphen, joiners and marks it allows, none of which shows inside a domain.
+HIDDEN = re.compile(INVISIBLE.pattern[:-1] + "­‌‍" + DIRECTION_MARKS + "]")
+# Hebrew and Arabic prefixes and Korean particles are written onto the word they belong to, as in
+# "ב-sentry.io", "وsentry.io" or "sentry.io는", so a word of Hebrew or Arabic prefix letters before a name,
+# or of Hangul syllables after one, is split off. Only those: other scripts, such as Malayalam's "ഠ",
+# have letters that pass for Latin ones, as do the Hebrew vav and the Arabic alef, which are left out of
+# the prefix letters. After a combining point, @ or - a word is part of a longer one, and a top-level
+# domain is at least two letters, so "support@가sentry.io" and "evil.i가" stay as they are.
+PREFIX = re.compile(
+    r"(?<![\w.@\u0591-\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed-])"
+    r"([\u05d1\u05d4\u05db\u05dc\u05de\u05e9\u0628\u0641\u0643\u0644\u0648]+)"
+    r"-?(?=[A-Za-z0-9_])"
+)
+SUFFIX = re.compile(r"(?<=[A-Za-z]{2})-?(?=[가-힣]+(?!\.?\w))")
+# A direction mark between two words with no space around it: in a right-to-left paragraph
+# "com‏.evil-site" shows as "evil-site.com", and "site.com‏-evil" as "evil-site.com", neither of which
+# domains() reads. A plain space between them already keeps "evil-site .com" from reading as a name;
+# a hair or thin space is too narrow to.
+MARK_BETWEEN_WORDS = re.compile(r"(?<=\w)[^\w %s]*[%s][^\w ]*(?=\w)" % (DIRECTION_MARKS, DIRECTION_MARKS))
 
 
 class Failure(Exception):
@@ -102,12 +125,13 @@ class Report:
     def __init__(self):
         self.problems = 0
 
-    def error(self, path, message):
+    def error(self, path, message, line=None):
         self.problems += 1
         if path is None:
             print("::error::" + escape_data(message))
         else:
-            print("::error file=%s::%s" % (escape_property(printable(path)), escape_data(message)))
+            where = escape_property(printable(path)) + ("" if line is None else ",line=%d" % line)
+            print("::error file=%s::%s" % (where, escape_data(message)))
 
 
 def reject_duplicates(pairs):
@@ -126,6 +150,22 @@ def load(blob, strict=True):
         if not isinstance(section, dict) or not all(isinstance(value, str) for value in section.values()):
             raise ValueError("it is not an object of sections that map keys to strings")
     return data
+
+
+def key_lines(blob):
+    """Returns {(section, key): line} for the keys that start a line, as each does in Weblate's files, so
+    that a problem can be annotated on its line."""
+    lines = {}
+    section = None
+    # Split on \n alone: splitlines() also splits on U+2028, which a JSON string can hold.
+    for number, text in enumerate(blob.decode("utf-8").split("\n"), 1):
+        # A JSON string cannot span lines, so a line that starts with one starts with a key.
+        match = KEY_LINE.match(text)
+        if match and match.group(2) is not None:
+            section = json.loads(match.group(1))
+        elif match:
+            lines[(section, json.loads(match.group(1)))] = number
+    return lines
 
 
 def placeholders(text, pattern):
@@ -178,7 +218,8 @@ def unescaped(text):
 def urls(text):
     # Not folded as domains() is: "（" would become "(", which a URL can hold, and a host split by a
     # full-width full stop is caught as a domain.
-    text = unescaped(text).lower()
+    # Without the characters that do not show, which would otherwise end a URL where a reader sees none.
+    text = HIDDEN.sub("", unescaped(text)).lower()
     # No host starts with "-", so "file://-protokolla" is the bare scheme with a case ending.
     found = {re.sub(r"(//)-.*", r"\1", url).rstrip(".,;:!?)]}") for url in URL.findall(text)}
     # A URL parser drops tabs and line breaks, so "java\tscript:" is javascript:. Only script schemes are
@@ -190,8 +231,13 @@ def domains(text):
     # "%1$smatomo.org%2$s" is matomo.org between two placeholders.
     # As a reader sees it: without characters that do not show, such as "evil&#8203;.com"'s, and with
     # full-width letters and full stops as ASCII.
-    text = HIDDEN.sub("", unescaped(text)).translate(FULL_WIDTH_ASCII)
-    return set(DOMAIN.findall(PERCENT.sub(" ", FULL_STOP.sub(".", text)).lower()))
+    text = FULL_STOP.sub(".", HIDDEN.sub("", unescaped(text)).translate(FULL_WIDTH_ASCII))
+    text = SUFFIX.sub(" ", PREFIX.sub(r"\1 ", PERCENT.sub(" ", text)))
+    return set(DOMAIN.findall(text.lower()))
+
+
+def marks_between_words(text):
+    return Counter(MARK_BETWEEN_WORDS.findall(unescaped(text).translate(FULL_WIDTH_ASCII)))
 
 
 def problems(translation, source):
@@ -223,6 +269,8 @@ def problems(translation, source):
         yield "has a control character"
     if occurrences(INVISIBLE, translation) - occurrences(INVISIBLE, source):
         yield "has an invisible or text-reordering character that the English does not"
+    if marks_between_words(translation) - marks_between_words(source):
+        yield "has a direction mark between two words with no space beside it, which the English does not"
     if domains(translation) - domains(source):
         yield "has a domain name or email address that the English does not"
     if source.strip() and not translation.strip():
@@ -252,8 +300,9 @@ def changed_files(base, head, report):
 
 
 def check_file(name, merge_base, head, source, report):
+    blob = git("show", "%s:%s" % (head, name))
     try:
-        translations = load(git("show", "%s:%s" % (head, name)))
+        translations = load(blob)
     except UnicodeDecodeError:
         report.error(name, "Not valid UTF-8.")
         return
@@ -261,6 +310,7 @@ def check_file(name, merge_base, head, source, report):
         # json's and load()'s messages give a position or a reason, never the file's text.
         report.error(name, "Not valid translation JSON: %s." % error)
         return
+    lines = key_lines(blob)
     try:
         before = load(git("show", "%s:%s" % (merge_base, name)))
     except (Failure, UnicodeDecodeError, ValueError):
@@ -271,11 +321,12 @@ def check_file(name, merge_base, head, source, report):
             report.error(name, "Adds or changes a section that %s at the base does not have." % SOURCE_FILE)
             continue
         for key, value in changed.items():
+            line = lines.get((section, key))
             if key not in source[section]:
-                report.error(name, "Adds or changes a key that %s at the base does not have." % SOURCE_FILE)
+                report.error(name, "Adds or changes a key that %s at the base does not have." % SOURCE_FILE, line)
                 continue
             for problem in problems(value, source[section][key]):
-                report.error(name, "%s_%s %s." % (section, key, problem))
+                report.error(name, "%s_%s %s." % (section, key, problem), line)
 
 
 def main():
