@@ -210,6 +210,18 @@ check(
     steps[-1].get("name") == "Fail when CI held the release back"
     and str(steps[-1].get("if", "")).startswith("always() &&"),
 )
+marketplace = steps_by_name.get("Check the Marketplace has the release", {})
+check(
+    "the Marketplace is checked after the release is published, even when a step failed",
+    marketplace in steps
+    and steps.index(marketplace) > steps.index(steps_by_name.get("Create GitHub release"))
+    and "!cancelled()" in str(marketplace.get("if", "")),
+)
+check(
+    "only a run a person started re-sends a tag to the Marketplace",
+    (marketplace.get("env") or {}).get("MARKETPLACE_RESEND")
+    == "${{ github.event_name != 'schedule' && github.actor != 'github-actions[bot]' }}",
+)
 check(
     "the approver token is checked only when the caller asks",
     steps_by_name.get("Check the approver token", {}).get("if") == "inputs.require-approver-token",

@@ -77,8 +77,9 @@ jobs:
       contents: write # push the release date branch and the tag, publish the release
       pull-requests: write # open and merge the release date pull request
     # ci-wait-minutes, at most 45, plus release-spread-minutes, at most 60, the release and any earlier
-    # versions it finishes, and up to 30 minutes on the release date pull requests' required checks
-    # where auto-merge is not allowed.
+    # versions it finishes, up to 30 minutes on the release date pull requests' required checks where
+    # auto-merge is not allowed, and up to 5 minutes polling the Marketplace, plus 5 more for each
+    # version re-sent to it.
     timeout-minutes: 180
     env:
       GITHUB_TOKEN: ${{ github.token }}
@@ -252,6 +253,28 @@ jobs:
               bash "$RELEASE_SCRIPTS/bash/merge_plugin_release_date_pr.sh" "$GITHUB_REF_NAME" "${release%%:*}" || status=1
           done
           exit "$status"
+
+      # On every run. A scheduled or swept run only reports a missing version; a run a person started
+      # re-sends one tagged before it, so running the workflow by hand repairs a failed webhook delivery.
+      # github.actor rather than triggering_actor, which a re-run changes to whoever re-ran it.
+      - name: Check the Marketplace has the release
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FINISH: ${{ steps.prepare.outputs.finish }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          PLUGIN_NAME: ${{ steps.prepare.outputs.plugin_name }}
+          MARKETPLACE_RESEND: ${{ github.event_name != 'schedule' && github.actor != 'github-actions[bot]' }}
+          MARKETPLACE_NEW_TAG: ${{ steps.prepare.outputs.release_needed == 'true' && steps.prepare.outputs.version || '' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          versions=()
+          for release in $FINISH; do
+            versions+=("${release%%:*}")
+          done
+          [[ " ${versions[*]} " == *" $VERSION "* ]] || versions+=("$VERSION")
+          bash "$RELEASE_SCRIPTS/bash/check_marketplace_import.sh" "$PLUGIN_NAME" "${versions[@]}"
 
       # Last, so the versions being finished are not held back with the new one.
       - name: Fail when CI held the release back
