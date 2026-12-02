@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 
 LANG_FILE = re.compile(r"lang/[a-z]{2,3}(?:[-_][A-Za-z0-9]+)*\.json")
@@ -193,6 +194,14 @@ def placeholders(text, pattern):
 RAW_TEXT = re.compile(
     r"</?(?:script|style|iframe|noembed|noframes|noscript|object|plaintext|template|textarea|title|xmp)\b", re.I
 )
+# Six or more digits with only non-letters between them, so "0800 • 555 • 0199" is one number: contact details
+# that need no domain, such as a phone number or an IP address of six or more digits.
+NUMBER = re.compile(r"\d(?:[\W_]*\d){5,}")
+DIGITS = re.compile(r"\d+")
+# A translation this much longer than its English is pasted text rather than a translation.
+LENGTH_RATIO = 4
+# The length allowed however short the English, so a one-word string can still be translated in a phrase.
+MIN_LENGTH_LIMIT = 200
 
 
 def markup(text):
@@ -204,6 +213,54 @@ def markup(text):
 def occurrences(pattern, text):
     # Counted, so one in the English cannot cover more added in the translation.
     return Counter(" ".join(found.split()) for found in pattern.findall(text))
+
+
+def digit_runs(text, pattern=NUMBER):
+    """What pattern finds, as lists of ASCII digit groups, so "٢٠٣" in an Arabic translation is the English's 203.
+
+    A placeholder is not a number, so "%1$s" gives no 1, and it ends a run as a word would; "%%" shows as a % and does
+    not. Only plain placeholders count: "%08005550199s" is a width to vsprintf, but text where nothing formats it.
+    Superscript, circled and full-width digits are folded to digits once placeholders are out of the way.
+    """
+    text = PERCENT.sub(lambda found: "%" if found.group() == "%%" else " x ", HIDDEN.sub("", unescaped(text)))
+    text = unicodedata.normalize("NFKC", text)
+    return [
+        ["".join(str(unicodedata.digit(c)) for c in group) for group in DIGITS.findall(found)]
+        for found in pattern.findall(text)
+    ]
+
+
+def new_numbers(translation, *allowed):
+    """The numbers of six or more digits in the translation that none of the allowed texts has.
+
+    A number counts as had when its digits run together match one there, as "10,00,000" for "1,000,000", or when each
+    of its groups, leading zeros aside, is a number there as often, as "05.01.2024" for "1/5/2024" or "2019-2024" for
+    "2019 to 2024".
+    """
+    joined = {"".join(run) for text in allowed for run in digit_runs(text)}
+    groups = [Counter(group.lstrip("0") or "0" for run in digit_runs(text, DIGITS) for group in run) for text in allowed]
+    return [
+        run for run in digit_runs(translation)
+        if "".join(run) not in joined
+        and all(Counter(group.lstrip("0") or "0" for group in run) - counted for counted in groups)
+    ]
+
+
+def referenced(text):
+    """The characters numeric entities name, at each level unescaped() decodes.
+
+    html.unescape drops a reference to most control characters, where a browser keeps the character. It and browsers
+    both read 128 to 159 as Windows-1252, so "&#150;" is a dash.
+    """
+    found = []
+    for _ in range(3):
+        for entity in ENTITY.findall(text):
+            if entity[1:2] == "#":
+                number = entity.strip("&#;")
+                code = int(number[1:], 16) if number[:1] in "xX" else int(number)
+                found.append(html.unescape(entity) or chr(code))
+        text = html.unescape(text)
+    return "".join(found)
 
 
 def unsafe_entities(text):
@@ -250,10 +307,10 @@ def marks_between_words(text):
 def problems(translation, source, previous=None):
     """Yields why a translation cannot ship in place of its English source.
 
-    previous is the translation the merge base already ships for the same key, if any. A domain, URL or tag that
-    matches it, such as a localised example domain, is not reported again. Placeholders, which can break the page,
-    and checks that find only a marker, such as an override character, "{{" or "javascript:", stay against the
-    English, as a kept marker would let anything be put after it.
+    previous is the translation the merge base already ships for the same key, if any, when the English is the same
+    as it was then. A domain, URL, number or tag that matches it, such as a localised example domain, is not
+    reported again. Placeholders, which can break the page, and checks that find only a marker, such as an override
+    character, "{{" or "javascript:", stay against the English, as a kept marker would let anything be put after it.
     """
     if previous is not None and not previous.strip():
         previous = None
@@ -283,14 +340,18 @@ def problems(translation, source, previous=None):
         yield "has a link or URL scheme that the English does not"
     if occurrences(TEMPLATE, translation) - occurrences(TEMPLATE, source):
         yield "has template syntax that the English does not"
-    if CONTROL.search(translation):
+    if CONTROL.search(unescaped(translation) + referenced(translation)):
         yield "has a control character"
-    if occurrences(INVISIBLE, translation) - occurrences(INVISIBLE, source):
+    if occurrences(INVISIBLE, unescaped(translation)) - occurrences(INVISIBLE, unescaped(source)):
         yield "has an invisible or text-reordering character that the English does not"
     if marks_between_words(translation) - marks_between_words(source):
         yield "has a direction mark between two words with no space beside it, which the English does not"
     if domains(translation) - (domains(source) | domains(known)):
         yield "has a domain name or email address that the English does not"
+    if new_numbers(translation, source, known):
+        yield "has a number of six or more digits that the English does not"
+    if len(translation) > max(MIN_LENGTH_LIMIT, LENGTH_RATIO * len(source), len(known)):
+        yield "is more than %d times as long as the English" % LENGTH_RATIO
     if source.strip() and not translation.strip():
         yield "is empty, so it shows as blank instead of the English"
 
@@ -317,7 +378,7 @@ def changed_files(base, head, report):
     return files
 
 
-def check_file(name, merge_base, head, source, report):
+def check_file(name, merge_base, head, source, source_then, report):
     blob = git("show", "%s:%s" % (head, name))
     try:
         translations = load(blob)
@@ -343,7 +404,11 @@ def check_file(name, merge_base, head, source, report):
             if key not in source[section]:
                 report.error(name, "Adds or changes a key that %s at the base does not have." % SOURCE_FILE, line)
                 continue
-            for problem in problems(value, source[section][key], before.get(section, {}).get(key)):
+            english = source[section][key]
+            # A translation written for different English cannot vouch for what this English needs.
+            same_english = source_then.get(section, {}).get(key) == english
+            previous = before.get(section, {}).get(key) if same_english else None
+            for problem in problems(value, english, previous):
                 report.error(name, "%s_%s %s." % (section, key, problem), line)
 
 
@@ -357,11 +422,15 @@ def main():
         merge_base = git("merge-base", base, head).decode().strip()
         # Trusted, and tag-manager's has carried a duplicate key, which PHP reads as the last one too.
         source = load(git("show", "%s:%s" % (base, SOURCE_FILE)), strict=False)
+        try:
+            source_then = load(git("show", "%s:%s" % (merge_base, SOURCE_FILE)), strict=False)
+        except (Failure, UnicodeDecodeError, ValueError):
+            source_then = {}
         files = changed_files(merge_base, head, report)
         if not files and not report.problems:
             report.error(None, "The pull request changes no translation file.")
         for name in files:
-            check_file(name, merge_base, head, source, report)
+            check_file(name, merge_base, head, source, source_then, report)
     except (Failure, UnicodeDecodeError, ValueError) as error:
         print("::error::" + escape_data("Could not check the translations: %s" % error))
         return 2

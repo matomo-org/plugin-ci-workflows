@@ -32,7 +32,11 @@ EN='{"Demo": {
   "Template": "Hello {{ name }}",
   "Mark": "Done‏",
   "Menu": "Go to \"Plugins => Add new\"",
-  "NoArgs": "Done"
+  "NoArgs": "Done",
+  "Big": "Up to 1,000,000 visits",
+  "Since": "Since 1/5/2024",
+  "Years": "From 2019 to 2024",
+  "Long": "This report shows the visits of the period you have selected"
 }}'
 
 # Builds a repository whose base has $EN and lang/fr.json $1, and whose head changes lang/fr.json to
@@ -153,6 +157,44 @@ expect 1 'text after an override character the translation already ships' "$(fr 
 expect 1 'template syntax the translation already ships' "$(fr NoArgs 'Fait {{ a }}')" "$(fr NoArgs 'Fait {{ b }}')"
 expect 1 'a script body the translation already ships' "$(fr NoArgs 'Fait <script>a</script>')" "$(fr NoArgs 'Fait <script>b</script>')"
 expect 1 'a new path on a link the translation already ships' "$(fr NoArgs 'Fait, voir https://ornek.com/aide')" "$(fr NoArgs 'Fait, voir https://ornek.com/autre')"
+expect 1 'a phone number' "$BASE" "$(fr NoArgs 'Fait. Appelez le +1 800 555 0199')"
+expect 1 'a bare IP address' "$BASE" "$(fr NoArgs 'Fait, voir 203.0.113.5')"
+expect 1 'a phone number in Arabic digits' "$BASE" "$(fr NoArgs 'Fait ٠٨٠٠ ٥٥٥ ٠١٩٩')"
+expect 0 'a number the English has, grouped differently' "$BASE" "$(fr Big "Jusqu'à 1 000 000 visites")"
+expect 0 'a number the translation already ships' "$(fr NoArgs 'Fait, appelez le 0800 555 0199')" "$(fr NoArgs 'Terminé, appelez le 0800 555 0199')"
+expect 0 'a number the English has, grouped the Indian way' "$BASE" "$(fr Big 'Au plus 10,00,000 visites')"
+expect 0 'a number the English has, not grouped' "$BASE" "$(fr Big 'Au plus 1000000 visites')"
+expect 1 'a phone number made of the digits in placeholders' "$BASE" "$(fr Two '%1$s sur %2$s. Appelez 1 2 1 2 1 2 1 2 2 1')"
+expect 1 'a number repeating a group the English has' "$BASE" "$(fr Big 'Au plus 1 000 000 visites, 0 0 0 0 0 0 0')"
+expect 1 'a phone number split by %%' "$BASE" "$(fr NoArgs 'Fait 0800%%555%%0199')"
+expect 1 'a phone number in superscript digits' "$BASE" "$(fr NoArgs 'Fait ⁰⁸⁰⁰ ⁵⁵⁵ ⁰¹⁹⁹')"
+expect 1 'a phone number in circled digits' "$BASE" "$(fr NoArgs 'Fait ⓪⑧⓪⓪ ⑤⑤⑤ ⓪①⑨⑨')"
+expect 0 'a date the English has, written another way' "$BASE" "$(fr Since 'Depuis le 05.01.2024')"
+expect 0 'a number the English has, in Arabic digits' "$BASE" "$(fr Big 'حتى ١٬٠٠٠٬٠٠٠ زيارة')"
+expect 1 'a phone number written as a placeholder width' "$BASE" "$(fr NoArgs 'Fait %08005550199s')"
+expect 1 'a phone number split by several spaces' "$BASE" "$(fr NoArgs 'Fait 0800    555    0199')"
+expect 1 'a phone number split by bullets' "$BASE" "$(fr NoArgs 'Fait 0800 • 555 • 0199')"
+expect 1 'a phone number split by soft hyphens' "$BASE" "$(fr NoArgs $'Fait 0800\u00ad555\u00ad0199')"
+expect 1 'a phone number split by en dashes' "$BASE" "$(fr NoArgs 'Fait 0800–555–0199')"
+expect 1 'a phone number split by encoded spaces' "$BASE" "$(fr NoArgs 'Fait 0800&#32;555&#32;0199')"
+expect 0 'a five-digit number' "$BASE" "$(fr NoArgs 'Fait, 12 345 visites')"
+expect 0 'a range of years the English has' "$BASE" "$(fr Years 'De 2019-2024')"
+expect 0 'a string of 200 characters' "$BASE" "$(fr NoArgs "$(printf 'x%.0s' {1..200})")"
+expect 0 'a string four times as long as the English' "$BASE" "$(fr Long "$(printf 'x%.0s' {1..240})")"
+expect 1 'a string just over four times as long as the English' "$BASE" "$(fr Long "$(printf 'x%.0s' {1..241})")"
+expect 0 'a fix to a translation already over the limit' "$(fr NoArgs "$(printf 'x%.0s' {1..250})")" "$(fr NoArgs "y$(printf 'x%.0s' {1..249})")"
+expect 1 'a string far longer than the English' "$BASE" "$(fr NoArgs "Fait $(printf 'x%.0s' {1..200})")"
+expect 0 'a long string with long English' "$(fr Link ' ')" "$(fr Link "Voir la %1\$sFAQ%2\$s ou <a href=\"https://matomo.org/faq/\" rel=\"noreferrer\">l'aide</a>, $(printf 'x%.0s' {1..150})")"
+expect 1 'a domain kept from a translation of English that has since changed' "$(fr Site 'Votre compte sur ornek.com')" "$(fr Site 'Votre compte chez ornek.com')" "git switch -q 6.x-dev && sed -i \"s/at sentry.io/at sentry.io today/\" lang/en.json && git commit -qm en lang/en.json && git switch -q translationupdates"
+expect 1 'a tag kept from a translation of English that has since changed' "$(fr Lines 'Un<b>x</b>')" "$(fr Lines 'Une<b>x</b>')" "git switch -q 6.x-dev && sed -i \"s/First</Then first</\" lang/en.json && git commit -qm en lang/en.json && git switch -q translationupdates"
+expect 1 'a number kept from a translation of English that has since changed' "$(fr Site 'Votre compte, 0800 555 0199')" "$(fr Site 'Ton compte, 0800 555 0199')" "git switch -q 6.x-dev && sed -i \"s/at sentry.io/at sentry.io today/\" lang/en.json && git commit -qm en lang/en.json && git switch -q translationupdates"
+expect 1 'an overlong translation kept after its English changed' "$(fr Site "$(printf 'x%.0s' {1..250})")" "$(fr Site "y$(printf 'x%.0s' {1..249})")" "git switch -q 6.x-dev && sed -i \"s/at sentry.io/at sentry.io today/\" lang/en.json && git commit -qm en lang/en.json && git switch -q translationupdates"
+expect 0 'a domain kept while the English is unchanged after the merge base' "$(fr Site 'Votre compte sur ornek.com')" "$(fr Site 'Votre compte chez ornek.com')" "git switch -q 6.x-dev && git commit -q --allow-empty -m later && git switch -q translationupdates"
+expect 1 'an override character written as an entity' "$BASE" "$(fr NoArgs 'Fait &#x202e;moc.etis-live')"
+expect 1 'an override character written as a double-encoded entity' "$BASE" "$(fr NoArgs 'Fait &amp;#8238;moc.etis-live')"
+expect 1 'a control character written as an entity' "$BASE" "$(fr NoArgs 'Fait &#xc;')"
+expect 1 'a control character written as an entity Python drops' "$BASE" "$(fr NoArgs 'Fait &#1;')"
+expect 0 'a Windows-1252 dash written as an entity' "$BASE" "$(fr NoArgs 'Fait &#150; ok')"
 expect 1 'a new domain with a Hebrew prefix' "$BASE" "$(fr NoArgs 'בוצע, ראו ב-evil-site.com')"
 expect 1 'a right-to-left mark that turns a domain around' "$BASE" "$(fr NoArgs $'בוצע com\u200f.evil-site')"
 expect 1 'a right-to-left mark that turns an accented domain around' "$BASE" "$(fr NoArgs $'בוצע com\u200f.évil-site')"
