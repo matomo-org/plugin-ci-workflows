@@ -56,7 +56,7 @@ on:
         type: string
         default: 'main'
       bump-version:
-        description: "Record the update in plugin.json and CHANGELOG.md: bump a released version to its next patch with a new changelog entry, or add to the entry of a version not yet released. The entry is left undated."
+        description: "Record the update in plugin.json and CHANGELOG.md: bump a released version to its next patch with a new changelog entry (or with the line added to that patch's undated entry, if the changelog already has one), or add to the entry of a version not yet released. The entry is left undated."
         required: false
         type: boolean
         default: true
@@ -376,8 +376,11 @@ jobs:
           fi
           if [ -z "$note" ]; then
             status=0
+            # An older workflows-ref's script rejects the flag, and would then skip every bump.
+            join=()
+            grep -qF -- --join-pending "$BUMP" && join=(--join-pending)
             # The script comes from the caller's workflows-ref, so it gets no token.
-            note=$(env -u GH_TOKEN python3 -I "$BUMP" "$work" "$released" "$ENTRY") || status=$?
+            note=$(env -u GH_TOKEN python3 -I "$BUMP" "$work" "$released" "$ENTRY" "${join[@]}") || status=$?
             if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
               echo "::warning::bump_plugin_version.py exited $status."
               note="The version was not bumped, because the script that bumps it failed; the run's log says why."

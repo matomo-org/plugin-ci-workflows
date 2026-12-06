@@ -1,13 +1,14 @@
 """Records a change in a plugin's plugin.json version and CHANGELOG.md, leaving the entry undated.
 
 When the version in plugin.json is already released, it is bumped to the next patch and given a new
-changelog entry in the style of the newest one. When it is not, the version stays and the entry is
-added to its changelog section. A changelog of one-line entries ("* 6.0.1 - 2026-09-14 - Fixed ...")
+changelog entry in the style of the newest one. With --join-pending, a changelog that already has an
+undated entry for that next patch gets the line added to it instead, and the version is bumped to
+match. When the version is not released, it stays and the entry is added to its changelog section. A changelog of one-line entries ("* 6.0.1 - 2026-09-14 - Fixed ...")
 gets a new line keeping the newest one's label, "v", emphasis and brackets, but an existing line is
 not extended. A one-line note about an older version above the headings is tolerated. Anything this
 cannot edit with confidence is left alone, so a person makes the change instead of the script guessing at a changelog format.
 
-Usage: bump_plugin_version.py <plugin-dir> <released|unreleased> <entry>
+Usage: bump_plugin_version.py <plugin-dir> <released|unreleased> <entry> [--join-pending]
 Prints one sentence saying what it did. Exits 0 when it did it, or found nothing to do, and 3,
 having changed nothing, when it could not.
 """
@@ -178,7 +179,7 @@ def write_lines(path, lines, newline, trailing):
     path.write_text(newline.join(lines) + (newline if trailing else ""), encoding="utf-8", newline="")
 
 
-def bump(plugin_dir, released, entry):
+def bump(plugin_dir, released, entry, join_pending=False):
     manifest_path = plugin_dir / "plugin.json"
     try:
         manifest_text = read_untranslated(manifest_path)
@@ -262,8 +263,17 @@ def bump(plugin_dir, released, entry):
     top = found[0][1].group("version")
     if not STABLE_VERSION.fullmatch(top):
         raise Skip(f"the newest entry in CHANGELOG.md, {top}, is not a stable version to compare with")
-    if version_tuple(top) > version_tuple(version):
-        raise Skip(f"the newest entry in CHANGELOG.md, {top}, is ahead of {version} in plugin.json")
+    # Changes merged without a bump wait under the next patch's undated entry, so that entry takes
+    # the line and plugin.json catches up with it. The caller has checked the next patch is untagged.
+    pending = version_tuple(top) > version_tuple(version)
+    if pending:
+        if not join_pending or top != new_version:
+            raise Skip(f"the newest entry in CHANGELOG.md, {top}, is ahead of {version} in plugin.json")
+        if (DATE.match(one_line_text(found[0][1]).lstrip(" \t:–—-([*_")) if one_line
+                else DATE.search(found[0][1].group("rest"))):
+            raise Skip(f"{top} has no tag, but its changelog entry is dated, so it may already be released")
+        if one_line and one_line_text(found[0][1]).lstrip(" \t:–—-").strip().lower() != entry.lower():
+            raise Skip(f"the {top} entry in CHANGELOG.md is a single line, which cannot take a second change")
 
     # Edited as text so the file keeps its formatting; there must be exactly one place to edit.
     version_key = re.compile(r'("version"\s*:\s*")' + re.escape(version) + '"')
@@ -272,6 +282,14 @@ def bump(plugin_dir, released, entry):
     new_manifest_text = version_key.sub(lambda m: m.group(1) + new_version + '"', manifest_text)
     if json.loads(new_manifest_text).get("version") != new_version:
         raise Skip("plugin.json's version could not be edited in place")
+
+    if pending:
+        added = not one_line and add_to_section(lines, found[0], entry, new_version, lines)
+        if added:
+            write_lines(changelog_path, lines, newline, trailing)
+        manifest_path.write_text(new_manifest_text, encoding="utf-8", newline="")
+        said = f"\"{entry}\" is added to it" if added else f"it already says \"{entry}\""
+        return f"{version} is released and CHANGELOG.md already has an undated {new_version} entry, so the version is bumped to {new_version} to match it and {said}."
 
     if one_line:
         lines.insert(found[0][0], one_line_entry(found[0][1], new_version, entry))
@@ -283,12 +301,14 @@ def bump(plugin_dir, released, entry):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[2] not in ("released", "unreleased") or not sys.argv[3].strip():
-        print("Usage: bump_plugin_version.py <plugin-dir> <released|unreleased> <entry>", file=sys.stderr)
+    join_pending = sys.argv[4:] == ["--join-pending"]
+    if (len(sys.argv) != (5 if join_pending else 4) or sys.argv[2] not in ("released", "unreleased")
+            or not sys.argv[3].strip()):
+        print("Usage: bump_plugin_version.py <plugin-dir> <released|unreleased> <entry> [--join-pending]", file=sys.stderr)
         return 1
     entry = " ".join(sys.argv[3].split())
     try:
-        print(bump(Path(sys.argv[1]), sys.argv[2] == "released", entry))
+        print(bump(Path(sys.argv[1]), sys.argv[2] == "released", entry, join_pending))
     except Skip as reason:
         print(f"The version was not bumped, because {reason}.")
         return SKIPPED
