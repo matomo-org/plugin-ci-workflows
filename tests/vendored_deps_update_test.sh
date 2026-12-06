@@ -2056,6 +2056,7 @@ ONE_LINE_NEXT_DATED='## Changelog\n\n- 6.0.4 - 2026-10-19 - Updated dependencies
 dir=$(bump_plugin one-line-next-dated 6.0.3 "$ONE_LINE_NEXT_DATED")
 expect_bump "a dated one-line pending entry is left alone" "$dir" released 3 6.0.3 "$ONE_LINE_NEXT_DATED"
 unset BUMP_FLAG
+# shellcheck disable=SC2016 # the workflow's own $BUMP, not the shell's.
 expect_true "the workflow asks the bump to join a pending entry when its script supports it" \
   grep -qF -- 'grep -qF -- --join-pending "$BUMP" && join=(--join-pending)' "$WORKFLOW"
 
