@@ -25,6 +25,9 @@ filter=
 for (( i = 1; i < $#; i++ )); do [[ "${!i}" == --jq ]] && { j=$((i + 1)); filter="${!j}"; }; done
 case "$*" in
     'api user --jq .login') echo approver ;;
+    *'--method POST'*'/labels'*) ;;
+    *'--method POST'*'/requested_reviewers'*) [[ -z "${STUB_REQUEST_FAILS:-}" ]] || { echo 'Not found' >&2; exit 1; } ;;
+    *'/requested_reviewers --jq'*) jq -r "$filter" <<< "${STUB_REQUESTED:-{\"users\": [], \"teams\": []\}}" ;;
     *'/reviews --jq'*) jq -r "$filter" <<< "${STUB_REVIEWS:-[]}" ;;
     *'--method PUT'*'/merge'*) touch "$GH_LOG.merged"; [[ -z "${STUB_MERGE_FAILS:-}" ]] || { echo 'Base branch was modified' >&2; exit 1; } ;;
     *'--method PUT'*'/dismissals'*) [[ -z "${STUB_DISMISS_FAILS:-}" ]] || exit 1 ;;
@@ -156,6 +159,46 @@ check 'merges when the token cannot see the merge settings' 'merge_method=merge'
 
 run success APPROVER_TOKEN=
 check 'does nothing without a token' '' 0
+if grep -q '^::warning::No approver token' "$WORK/out"; then
+    echo 'ok - a missing token is a warning'
+else
+    fail "a missing token: $(tr '\n' ' ' < "$WORK/out")"
+fi
+
+# Asking for a review, when the pull request is left for a person.
+ASK='requested_reviewers -f team_reviewers\[\]=plugin-reviewers'
+run success
+check 'a merged pull request is not labelled' '/labels' 0
+check 'nobody is asked to review a merged pull request' "$ASK" 0
+
+run failure STUB_REVIEWS="$(reviews "$(review 1 "$HEAD")")"
+check 'a failed check labels it Needs Review' 'labels -f labels\[\]=Needs Review' 1
+check "a failed check asks the organisation's plugin reviewers, past the script's own approval" "$ASK" 1
+run failure REVIEWER_TEAM=translators
+check 'reviewer-team names the team asked' 'team_reviewers\[\]=translators' 1
+run failure STUB_PR='open ccccccc weblate matomo-org/plugin-Demo 6.x-dev'
+check 'a failed run for an older commit asks nobody' 'requested_reviewers\|/labels' 0
+run failure STUB_PR='closed aaaaaaa weblate matomo-org/plugin-Demo 6.x-dev'
+check 'a failed run on a closed pull request asks nobody' 'requested_reviewers\|/labels' 0
+run failure STUB_REQUESTED='{"users": [], "teams": [{"slug": "plugin-reviewers"}]}'
+check 'a team already requested is not asked again' "$ASK" 0
+run failure STUB_REVIEWS="$(reviews "$(review 1 bbbbbbb COMMENTED someone 'Looking')")"
+check 'a pull request someone has reviewed is not sent for review' "$ASK" 0
+run failure STUB_REQUEST_FAILS=1
+if grep -q '^::warning::Could not request review from matomo-org/plugin-reviewers on #7' "$WORK/out"; then
+    echo 'ok - a refused review request is a warning'
+else
+    fail "a refused review request: $(tr '\n' ' ' < "$WORK/out")"
+fi
+
+run success STUB_EN_NOW=e2
+check 'English changed on the base since the check: asks for a review' "$ASK" 1
+run success STUB_MERGE_FAILS=1
+check 'a refused merge at the checked head asks for a review' "$ASK" 1
+run success STUB_MERGE_FAILS=1 STUB_HEAD_AFTER_MERGE=ccccccc
+check 'a refused merge after the head moved asks nobody' "$ASK" 0
+run success STUB_REVIEWS="$(reviews "$(review 1 bbbbbbb CHANGES_REQUESTED someone 'Hold')")"
+check 'a request for changes asks nobody' "$ASK" 0
 
 if (( failures > 0 )); then
     echo "$failures failure(s)" >&2

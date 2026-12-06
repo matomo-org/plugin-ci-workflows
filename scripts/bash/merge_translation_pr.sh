@@ -3,6 +3,8 @@
 # as APPROVER_TOKEN's user, or withdraws that user's approval when they did not pass, so an approval
 # given to an earlier commit cannot carry over to one that failed. Leaves the pull request for a
 # person whenever it is no longer the commit that was checked, or a merge is refused.
+# A pull request left for a person at the checked commit is labelled Needs Review and sent for review
+# to REVIEWER_TEAM or the organisation's plugin reviewers, unless someone is already reviewing it.
 # Usage: merge_translation_pr.sh <pull request> <checked head commit> <check result> <checked base commit>
 
 set -euo pipefail
@@ -13,8 +15,10 @@ CHECK_RESULT="$3"
 BASE_SHA="$4"
 TRANSLATION_AUTHOR="${TRANSLATION_AUTHOR:-weblate}"
 
+# The callers grant the workflow's token only contents: read, so without the approver token nobody
+# can be asked, and the run's warning is the only sign of the missing secret.
 if [[ -z "${APPROVER_TOKEN:-}" ]]; then
-    echo "::notice::No approver token, so #$PR is left for a person to review and merge."
+    echo "::warning::No approver token, so #$PR is left for a person to review and merge, and nobody was asked to. Pass TESTS_ACCESS_TOKEN as approver-token to fix it."
     exit 0
 fi
 export GH_TOKEN="$APPROVER_TOKEN"
@@ -48,6 +52,40 @@ withdraw() {
     done <<< "$existing"
 }
 
+annotation() {
+    local s="${1//[$'\r\n']/ }"
+    echo "${s//%/%25}"
+}
+
+# As merge_plugin_release_date_pr.sh's ask_for_review does it.
+ask_for_review() {
+    local out team="${REVIEWER_TEAM:-}" owner="${GITHUB_REPOSITORY%%/*}"
+    out=$(gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=Needs Review' 2>&1 >/dev/null) \
+        || echo "::warning::Could not label #$PR Needs Review: $(annotation "$out")"
+    if [[ -z "$team" ]]; then
+        case "$owner" in
+            matomo-org) team=plugin-reviewers ;;
+            innocraft) team=premium-plugins-reviewers ;;
+            *)
+                echo "::warning::No reviewer team is known for $owner, so none was asked to review #$PR. Pass reviewer-team to name one."
+                return 0
+                ;;
+        esac
+    fi
+    # A rerun or a new Weblate push must not notify the team again, and a reviewer leaves
+    # requested_reviewers once they review, so both are read. This script's own reviews don't count.
+    out=$(gh api "$api/requested_reviewers" --jq '(.users | length) + (.teams | length)' 2>&1) \
+        || { echo "::warning::Could not read the requested reviewers on #$PR: $(annotation "$out")"; return 0; }
+    [[ "$out" == 0 ]] || return 0
+    # --paginate runs the filter on each page, so a count would print one number per page.
+    out=$(gh api --paginate "$api/reviews" \
+        --jq ".[] | select(.user.login != \"$approver\" or .body != \"$APPROVAL\") | .id" 2>&1) \
+        || { echo "::warning::Could not read the reviews on #$PR: $(annotation "$out")"; return 0; }
+    [[ -z "$out" ]] || return 0
+    out=$(gh api --method POST "$api/requested_reviewers" -f "team_reviewers[]=$team" 2>&1 >/dev/null) \
+        || echo "::warning::Could not request review from $owner/$team on #$PR: $(annotation "$out")"
+}
+
 pr=$(gh api "$api" --jq '"\(.state) \(.head.sha) \(.user.login) \(.head.repo.full_name) \(.base.ref)"')
 read -r state head author head_repo base_ref <<< "$pr"
 
@@ -57,6 +95,9 @@ if [[ "$CHECK_RESULT" != success ]]; then
         withdraw "The translation check no longer passes on $HEAD_SHA."
     fi
     echo "::notice::The translations need a person to review #$PR."
+    if [[ "$state" == open && "$head" == "$HEAD_SHA" ]]; then
+        ask_for_review
+    fi
     exit 0
 fi
 
@@ -88,6 +129,7 @@ current_en=$(gh api "repos/$GITHUB_REPOSITORY/contents/lang/en.json?ref=$base_re
 if [[ "$checked_en" != "$current_en" ]]; then
     withdraw "lang/en.json has changed on $base_ref since the translation check."
     echo "::notice::lang/en.json has changed on $base_ref since the check, so #$PR is left for a person."
+    ask_for_review
     exit 0
 fi
 
@@ -110,6 +152,9 @@ if ! output=$(gh api --method PUT "$api/merge" -f "sha=$HEAD_SHA" -f "merge_meth
         withdraw "The pull request has moved on from $HEAD_SHA, which the translation check approved." "$head"
     fi
     echo "::warning::#$PR passed the translation check, but could not be merged, so a person needs to merge it: ${output//$'\n'/ }"
+    if [[ "$head" == "$HEAD_SHA" ]]; then
+        ask_for_review
+    fi
     exit 0
 fi
 echo "Merged #$PR."
