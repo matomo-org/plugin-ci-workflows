@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: 'main'
+      reviewer-team:
+        description: "Slug of the team in the repository's organisation that a pull request left waiting on a person requests review from, with approver-token. Empty picks plugin-reviewers in matomo-org and premium-plugins-reviewers in innocraft."
+        required: false
+        type: string
+        default: ''
     secrets:
       approver-token:
         description: "Token for a user other than github-actions with write access, which approves and merges a pull request that passes, and withdraws its approval from one that no longer does. Without it the check still runs, and a person merges."
@@ -110,5 +115,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_RESULT: ${{ needs.check.result }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REVIEWER_TEAM: ${{ inputs.reviewer-team }}
         shell: bash
         run: bash "$WORKFLOWS_DIR/scripts/bash/merge_translation_pr.sh" "$PR_NUMBER" "$HEAD_SHA" "$CHECK_RESULT" "$BASE_SHA"
