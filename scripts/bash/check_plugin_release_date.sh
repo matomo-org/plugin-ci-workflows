@@ -1,13 +1,14 @@
 #!/bin/bash
 # Fails when plugin.json's unreleased version has a dated CHANGELOG.md entry, or one the release
-# could not date, or follows an undated entry whose version was never tagged, in a plugin released
+# could not date, or follows an undated entry whose version was never tagged, or when plugin.json's
+# version is behind CHANGELOG.md's newest entry, a newer, untagged one, in a plugin released
 # by plugin-dev-release.yml. That workflow dates the entry the day it releases it, so a date written
 # by hand is a guess it would overwrite.
 # Checks N.x-dev and the release-branch a plugin passes to that workflow, and fails on every branch
 # when that release-branch is not a literal branch name, since the branch it names is unknown here,
 # or when a workflow cannot be read.
-# Passes for any other plugin or branch, a prerelease version, or a version already tagged, which
-# includes the release date pull request the workflow opens after tagging.
+# Passes for any other plugin or branch, a prerelease version, or a version already tagged with no
+# newer untagged entry, which includes the release date pull request the workflow opens after tagging.
 # Run from a checkout of the plugin.
 # Usage: check_plugin_release_date.sh <branch>
 
@@ -78,17 +79,38 @@ fi
 
 tag_status=0
 git ls-remote --exit-code --tags origin "refs/tags/$VERSION" > /dev/null || tag_status=$?
-if (( tag_status == 0 )); then
-    echo "$VERSION is already released."
-    exit 0
-elif (( tag_status != 2 )); then
+if (( tag_status != 0 && tag_status != 2 )); then
     echo "::error::Could not list the tags on origin." >&2
     exit 1
 fi
 
-# Dating a scratch copy proves the release will find the entry and can date it.
 scratch=$(mktemp)
 trap 'rm -f "$scratch"' EXIT
+
+# The release only ever takes plugin.json's version, so changes listed under a newer one would never ship.
+if ! newer=$(python3 "$SCRIPT_DIR/../python/update_changelog_date.py" \
+    --read-newer-entry --plugin-name "$PLUGIN_NAME" CHANGELOG.md "$VERSION" 2> "$scratch"); then
+    error CHANGELOG.md "Could not read the newest entry: $(tr '\n' ' ' < "$scratch")"
+fi
+if [[ -n "$newer" && ( -z "$expected_major" || "${newer%%.*}" == "$expected_major" ) ]]; then
+    newer_status=0
+    git ls-remote --exit-code --tags origin "refs/tags/$newer" "refs/tags/v$newer" > /dev/null || newer_status=$?
+    if (( newer_status == 2 && tag_status == 0 )); then
+        error plugin.json "Version $VERSION is already released, but CHANGELOG.md has a $newer entry, which the weekly release would never release. Bump plugin.json to $newer."
+    elif (( newer_status == 2 )); then
+        error CHANGELOG.md "The $newer entry is above plugin.json's $VERSION, so the weekly release would never release it. Keep one unreleased entry: merge the $newer entry into $VERSION's, or bump plugin.json to $newer and merge $VERSION's entry into it."
+    elif (( newer_status != 0 )); then
+        echo "::error::Could not list the tags on origin." >&2
+        exit 1
+    fi
+fi
+
+if (( tag_status == 0 )); then
+    echo "$VERSION is already released."
+    exit 0
+fi
+
+# Dating a scratch copy proves the release will find the entry and can date it.
 cp CHANGELOG.md "$scratch"
 if ! dating_error=$(python3 "$SCRIPT_DIR/../python/update_changelog_date.py" \
     --plugin-name "$PLUGIN_NAME" "$scratch" "$VERSION" "$TODAY" 2>&1); then

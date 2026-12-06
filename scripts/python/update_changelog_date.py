@@ -48,6 +48,7 @@ def parse_args():
     parser.add_argument("--read-date", action="store_true")
     parser.add_argument("--read-notes", action="store_true")
     parser.add_argument("--read-next-undated", action="store_true")
+    parser.add_argument("--read-newer-entry", action="store_true")
     parser.add_argument("--plugin-name")
     return parser.parse_args()
 
@@ -117,6 +118,24 @@ def read_next_undated(changelog, version, plugin_name=None):
     # A date the release could not write is still a date, so that entry is not taken for an unreleased one.
     if match and not DATE_PATTERN.match(rest.lstrip(DATE_LEAD)) and not UNSUPPORTED_DATE_PATTERN.match(rest.lstrip(UNSUPPORTED_DATE_LEAD)):
         return match.group("number")
+    return None
+
+
+# The newest entry's version when it is newer than this one, dated or not: changes merged without a
+# version bump, which a release of this version would never ship. Read from the first version line,
+# which a note cannot be, as notes follow their entry's line.
+def read_newer_entry(changelog, version, plugin_name=None):
+    entry_line = version_line_pattern(
+        None, plugin_name, r"(?P<version>(?P<number>\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?"
+    )
+    with changelog.open("r", encoding="utf-8", newline="") as changelog_file:
+        for line in changelog_file:
+            match = entry_line.match(line.rstrip("\r\n"))
+            if not match:
+                continue
+            newest = tuple(map(int, match.group("number").split(".")))
+            current = tuple(map(int, version.split(".")))
+            return match.group("version") if newest > current else None
     return None
 
 
@@ -360,11 +379,25 @@ def main():
 
     changelog = Path(args.changelog)
     if args.read_notes:
-        if args.release_date is not None or args.check or args.read_date or args.read_next_undated:
-            print("--read-notes cannot be combined with a release date, --check, --read-date or --read-next-undated", file=sys.stderr)
+        if args.release_date is not None or args.check or args.read_date or args.read_next_undated or args.read_newer_entry:
+            print("--read-notes cannot be combined with a release date, --check, --read-date, --read-next-undated or --read-newer-entry", file=sys.stderr)
             return 1
         try:
             print(read_notes(changelog, args.version, args.plugin_name))
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
+
+    if args.read_newer_entry:
+        if args.release_date is not None or args.check or args.read_date or args.read_next_undated:
+            print("--read-newer-entry cannot be combined with a release date, --check, --read-date or --read-next-undated", file=sys.stderr)
+            return 1
+        if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+            print(f"--read-newer-entry needs a stable version, not {args.version}", file=sys.stderr)
+            return 1
+        try:
+            print(read_newer_entry(changelog, args.version, args.plugin_name) or "")
         except (OSError, ValueError) as error:
             print(error, file=sys.stderr)
             return 1

@@ -863,6 +863,58 @@ new_repo check-released '* 6.0.3 - 2026-10-12 - Three'
 git -C "$WORK/check-released/origin.git" tag 6.0.3 6.x-dev
 run check-released check_plugin_release_date.sh 6.x-dev || fail "a released version passes, as on the release date pull request"
 
+new_repo check-pending '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n## 6.0.4\n- Four\n\n## 6.0.3 - 2026-10-12\n- Three\n' > "$WORK/check-pending/clone/CHANGELOG.md"
+git -C "$WORK/check-pending/origin.git" tag 6.0.3 6.x-dev
+if run check-pending check_plugin_release_date.sh 6.x-dev; then fail "a released version under an undated, newer entry fails"; fi
+says check-pending '::error file=plugin.json::Version 6.0.3 is already released, but CHANGELOG.md has a 6.0.4 entry' || fail "a pending entry names both versions"
+
+new_repo check-pending-emphasis '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n__6.0.4__\n- Four\n\n__6.0.3__ - 2026-10-12\n- Three\n' > "$WORK/check-pending-emphasis/clone/CHANGELOG.md"
+git -C "$WORK/check-pending-emphasis/origin.git" tag 6.0.3 6.x-dev
+if run check-pending-emphasis check_plugin_release_date.sh 6.x-dev; then fail "an emphasised pending entry fails"; fi
+says check-pending-emphasis 'has a 6.0.4 entry' || fail "an emphasised pending entry is named"
+
+new_repo check-pending-list '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n* 6.0.4 Four\n* 6.0.3 - 2026-10-12 - Three\n' > "$WORK/check-pending-list/clone/CHANGELOG.md"
+git -C "$WORK/check-pending-list/origin.git" tag 6.0.3 6.x-dev
+if run check-pending-list check_plugin_release_date.sh 6.x-dev; then fail "a one-line pending entry fails"; fi
+says check-pending-list 'has a 6.0.4 entry' || fail "a one-line pending entry is named"
+
+new_repo check-newer-dated '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n* 6.0.4 - 2026-10-19 - Four\n* 6.0.3 - 2026-10-12 - Three\n' > "$WORK/check-newer-dated/clone/CHANGELOG.md"
+git -C "$WORK/check-newer-dated/origin.git" tag 6.0.3 6.x-dev
+if run check-newer-dated check_plugin_release_date.sh 6.x-dev; then fail "a released version under a dated, newer, untagged entry fails"; fi
+says check-newer-dated 'has a 6.0.4 entry' || fail "a dated pending entry is named"
+
+new_repo check-pending-untagged '* 6.0.3 Three'
+printf '## Changelog\n\n## 6.0.4\n- Four\n\n## 6.0.3\n- Three\n' > "$WORK/check-pending-untagged/clone/CHANGELOG.md"
+if run check-pending-untagged check_plugin_release_date.sh 6.x-dev; then fail "an entry above an unreleased plugin.json version fails"; fi
+says check-pending-untagged "::error file=CHANGELOG.md::The 6.0.4 entry is above plugin.json's 6.0.3" || fail "an entry above an unreleased version names both versions"
+
+new_repo check-newer-tagged '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n* 6.0.4 - 2026-10-19 - Four\n* 6.0.3 - 2026-10-12 - Three\n' > "$WORK/check-newer-tagged/clone/CHANGELOG.md"
+git -C "$WORK/check-newer-tagged/origin.git" tag 6.0.3 6.x-dev
+git -C "$WORK/check-newer-tagged/origin.git" tag v6.0.4 6.x-dev
+run check-newer-tagged check_plugin_release_date.sh 6.x-dev || fail "a newer entry that is already tagged is not reported as waiting for a bump"
+
+new_repo check-pending-prerelease '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n## 6.1.0-b1\n- 6.0.4 behaviour is kept\n\n## 6.0.3 - 2026-10-12\n- Three\n' > "$WORK/check-pending-prerelease/clone/CHANGELOG.md"
+git -C "$WORK/check-pending-prerelease/origin.git" tag 6.0.3 6.x-dev
+if run check-pending-prerelease check_plugin_release_date.sh 6.x-dev; then fail "a pending prerelease entry fails"; fi
+says check-pending-prerelease 'has a 6.1.0-b1 entry' || fail "a pending prerelease is named, not a note under it"
+
+new_repo check-pending-unreadable '* 6.0.3 - 2026-10-12 - Three'
+git -C "$WORK/check-pending-unreadable/origin.git" tag 6.0.3 6.x-dev
+rm "$WORK/check-pending-unreadable/clone/CHANGELOG.md"
+if run check-pending-unreadable check_plugin_release_date.sh 6.x-dev; then fail "a released version with no readable changelog fails"; fi
+says check-pending-unreadable 'Could not read the newest entry' || fail "an unreadable changelog says why"
+
+new_repo check-newer-major '* 6.0.3 - 2026-10-12 - Three'
+printf '## Changelog\n\n* 7.0.0 Seven\n* 6.0.3 - 2026-10-12 - Three\n' > "$WORK/check-newer-major/clone/CHANGELOG.md"
+git -C "$WORK/check-newer-major/origin.git" tag 6.0.3 6.x-dev
+run check-newer-major check_plugin_release_date.sh 6.x-dev || fail "an undated entry of the next major on N.x-dev passes, as it does not belong to this branch"
+
 new_repo check-prerelease '* 6.0.3-rc1 - 2026-10-12 - Three'
 set_version check-prerelease 6.0.3-rc1
 run check-prerelease check_plugin_release_date.sh 6.x-dev || fail "a prerelease passes"
@@ -934,6 +986,12 @@ new_repo check-release-branch '* 6.0.3 Three'
 release_from_main check-release-branch $'1.0.4\n- Four'
 run check-release-branch check_plugin_release_date.sh main || { cat "$WORK/check-release-branch/out" >&2; fail "an undated entry on the release branch passes"; }
 says check-release-branch '1.0.4 is undated' || fail "the release branch's entry is checked, whatever its major"
+
+new_repo check-release-branch-pending '* 6.0.3 Three'
+release_from_main check-release-branch-pending $'2.0.0\n- Two\n\n1.0.4 - 2026-10-12\n- Four'
+git -C "$WORK/check-release-branch-pending/origin.git" tag 1.0.4 6.x-dev
+if run check-release-branch-pending check_plugin_release_date.sh main; then fail "a pending entry on the release branch fails, whatever its major"; fi
+says check-release-branch-pending 'has a 2.0.0 entry' || fail "a pending entry on the release branch is named"
 
 new_repo check-release-branch-dated '* 6.0.3 Three'
 release_from_main check-release-branch-dated $'1.0.4 - 2026-10-12\n- Four'
