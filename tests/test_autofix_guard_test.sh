@@ -13,7 +13,7 @@ FAILURES=0
 # A plugin-shaped repository, and a patch made from whatever change the caller makes in a copy.
 git init -q "$WORK/origin"
 (
-  cd "$WORK/origin"
+  cd "$WORK/origin" || exit 1
   git config user.email t@example.com
   git config user.name t
   mkdir -p tests/UI/expected-screenshots tests/System
