@@ -1839,7 +1839,7 @@ expect_bump() {
   local description="$1" dir="$2" released="$3" want_status="$4" want_version="$5" want_changelog="$6"
   tests=$((tests + 1))
   local output status got_version
-  output=$(python3 -I "$BUMP" "$dir" "$released" 'Updated dependencies' 2>&1)
+  output=$(python3 -I "$BUMP" "$dir" "$released" 'Updated dependencies' ${BUMP_FLAG:+"$BUMP_FLAG"} 2>&1)
   status=$?
   got_version=$(jq -r .version "$dir/plugin.json")
   if [ "$status" -ne "$want_status" ]; then
@@ -2017,9 +2017,48 @@ dir=$(bump_plugin prerelease 6.0.0-b2 '## Changelog\n\n6.0.0-b2\n- Fixed a thing
 expect_bump "a released prerelease is not bumped, since its next version is not obvious" "$dir" released 3 6.0.0-b2 \
   '## Changelog\n\n6.0.0-b2\n- Fixed a thing\n'
 
+NEXT_EXISTS='## Changelog\n\n6.0.4\n- Fixed a thing\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+dir=$(bump_plugin next-exists-no-flag 6.0.3 "$NEXT_EXISTS")
+expect_bump "without --join-pending, a next patch's undated entry is left alone" "$dir" released 3 6.0.3 "$NEXT_EXISTS"
+
+BUMP_FLAG=--join-pending
 dir=$(bump_plugin next-exists 6.0.3 '## Changelog\n\n6.0.4\n- Fixed a thing\n\n6.0.3 - 2026-10-12\n- Fixed another\n')
-expect_bump "a changelog already ahead of plugin.json is left alone" "$dir" released 3 6.0.3 \
-  '## Changelog\n\n6.0.4\n- Fixed a thing\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+expect_bump "a released version is bumped to the next patch's undated entry, which gains the line" "$dir" released 0 6.0.4 \
+  '## Changelog\n\n6.0.4\n- Fixed a thing\n- Updated dependencies\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+expect_true "bumping to the pending entry edits plugin.json in place rather than reformatting it" \
+  grep -qxF '    "require": {"matomo": ">=6.0.0-b1,<7.0.0-b1"}' "$dir/plugin.json"
+
+dir=$(bump_plugin next-exists-emphasis 6.0.11 '## Changelog\n\n__6.0.12__\n- Access control improvement\n\n__6.0.11__ - 2026-11-23\n- Updated dependencies\n')
+expect_bump "a pending entry in emphasis takes the line under the same heading" "$dir" released 0 6.0.12 \
+  '## Changelog\n\n__6.0.12__\n- Access control improvement\n- Updated dependencies\n\n__6.0.11__ - 2026-11-23\n- Updated dependencies\n'
+
+dir=$(bump_plugin next-exists-same-line 6.0.3 '## Changelog\n\n6.0.4\n- Updated dependencies\n\n6.0.3 - 2026-10-12\n- Fixed another\n')
+expect_bump "a pending entry already saying the line is not repeated, but plugin.json still catches up" "$dir" released 0 6.0.4 \
+  '## Changelog\n\n6.0.4\n- Updated dependencies\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+
+NEXT_DATED='## Changelog\n\n6.0.4 - 2026-10-19\n- Fixed a thing\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+dir=$(bump_plugin next-dated 6.0.3 "$NEXT_DATED")
+expect_bump "a next patch whose entry is dated is left alone, since it may have shipped" "$dir" released 3 6.0.3 "$NEXT_DATED"
+
+NEXT_SKIPPED='## Changelog\n\n6.0.5\n- Fixed a thing\n\n6.0.3 - 2026-10-12\n- Fixed another\n'
+dir=$(bump_plugin next-skipped 6.0.3 "$NEXT_SKIPPED")
+expect_bump "a changelog more than one patch ahead of plugin.json is left alone" "$dir" released 3 6.0.3 "$NEXT_SKIPPED"
+
+ONE_LINE_NEXT='## Changelog\n\n- 6.0.4 Fixed a thing\n- 6.0.3 - 2026-10-12 - Fixed another\n'
+dir=$(bump_plugin one-line-next 6.0.3 "$ONE_LINE_NEXT")
+expect_bump "a one-line pending entry saying something else is left alone" "$dir" released 3 6.0.3 "$ONE_LINE_NEXT"
+
+ONE_LINE_NEXT_SAME='## Changelog\n\n- 6.0.4 Updated dependencies\n- 6.0.3 - 2026-10-12 - Fixed another\n'
+dir=$(bump_plugin one-line-next-same 6.0.3 "$ONE_LINE_NEXT_SAME")
+expect_bump "a one-line pending entry already saying the line only needs plugin.json to catch up" "$dir" released 0 6.0.4 "$ONE_LINE_NEXT_SAME"
+
+ONE_LINE_NEXT_DATED='## Changelog\n\n- 6.0.4 - 2026-10-19 - Updated dependencies\n- 6.0.3 - 2026-10-12 - Fixed another\n'
+dir=$(bump_plugin one-line-next-dated 6.0.3 "$ONE_LINE_NEXT_DATED")
+expect_bump "a dated one-line pending entry is left alone" "$dir" released 3 6.0.3 "$ONE_LINE_NEXT_DATED"
+unset BUMP_FLAG
+# shellcheck disable=SC2016 # the workflow's own $BUMP, not the shell's.
+expect_true "the workflow asks the bump to join a pending entry when its script supports it" \
+  grep -qF -- 'grep -qF -- --join-pending "$BUMP" && join=(--join-pending)' "$WORKFLOW"
 
 dir=$(bump_plugin ahead 6.0.3 '## Changelog\n\n6.0.4\n- Fixed a thing\n\n6.0.2 - 2026-09-21\n- Fixed another\n')
 expect_bump "an unreleased version older than the newest entry is left alone" "$dir" unreleased 3 6.0.3 \
