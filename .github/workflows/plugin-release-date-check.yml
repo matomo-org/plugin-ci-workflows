@@ -1,7 +1,8 @@
 name: Release date check
 
 # Fails when the unreleased version's CHANGELOG.md entry carries a date, in a plugin whose weekly
-# release (plugin-dev-release.yml) dates it on the day it releases. Passes for every other plugin,
+# release (plugin-dev-release.yml) dates it on the day it releases, or when plugin.json's version is
+# behind a newer, untagged changelog entry above it. Passes for every other plugin,
 # so Plugins CI can run it everywhere and a plugin opts in by adopting the release workflow.
 # On a pull request in any plugin, also fails a change to the changelog entry of a version already
 # tagged, unless the pull request changes nothing but CHANGELOG.md.
