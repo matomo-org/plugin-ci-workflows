@@ -2056,9 +2056,6 @@ ONE_LINE_NEXT_DATED='## Changelog\n\n- 6.0.4 - 2026-10-19 - Updated dependencies
 dir=$(bump_plugin one-line-next-dated 6.0.3 "$ONE_LINE_NEXT_DATED")
 expect_bump "a dated one-line pending entry is left alone" "$dir" released 3 6.0.3 "$ONE_LINE_NEXT_DATED"
 unset BUMP_FLAG
-# shellcheck disable=SC2016 # the workflow's own $BUMP, not the shell's.
-expect_true "the workflow asks the bump to join a pending entry when its script supports it" \
-  grep -qF -- 'grep -qF -- --join-pending "$BUMP" && join=(--join-pending)' "$WORKFLOW"
 
 dir=$(bump_plugin ahead 6.0.3 '## Changelog\n\n6.0.4\n- Fixed a thing\n\n6.0.2 - 2026-09-21\n- Fixed another\n')
 expect_bump "an unreleased version older than the newest entry is left alone" "$dir" unreleased 3 6.0.3 \
@@ -2158,6 +2155,8 @@ CHANGELOG='## Changelog\n\n6.0.3\n- Updated dependencies\n' \
   "$NOT_FOUND" "$NOT_FOUND" 6.0.3 'already says'
 GH_NEXT_TAG=refs/tags/6.0.4 expect_bump_step "a version whose next patch is already tagged is not bumped to it" \
   refs/tags/6.0.3 "$NOT_FOUND" 6.0.3 '6.0.4 is already tagged'
+CHANGELOG="$NEXT_EXISTS" expect_bump_step "a pending next-patch entry gets the line, and the version is bumped to it" \
+  refs/tags/6.0.3 "$NOT_FOUND" 6.0.4 '"Updated dependencies" is added to it' yes
 GH_NEXT_TAG=refs/tags/6.0.4 expect_bump_step "an untagged version whose next patch is already tagged is left alone" \
   "$NOT_FOUND" "$NOT_FOUND" 6.0.3 '6.0.4 is already tagged'
 GH_TAGS='fail:gh: Server Error (HTTP 500)' expect_bump_step "a tag listing that fails leaves the version, and says why" \
@@ -2172,6 +2171,10 @@ BUMP_SCRIPT="$WORK/bump/token.py" expect_bump_step "the script from workflows-re
   refs/tags/6.0.3 "$NOT_FOUND" 6.0.3 'token=unset'
 BUMP_SCRIPT="$WORK/bump/fail.py" expect_bump_step "a script that fails part-way is not applied, and the output says so" \
   refs/tags/6.0.3 "$NOT_FOUND" 6.0.3 'the script that bumps it failed'
+# Like a script from before the flag existed: it rejects any argument beyond the entry.
+printf '#!/usr/bin/env python3\nimport sys\nif len(sys.argv) != 4: sys.exit(1)\nprint("The version was not bumped, by an older script")\nraise SystemExit(3)\n' > "$WORK/bump/old.py"
+BUMP_SCRIPT="$WORK/bump/old.py" expect_bump_step "a script from an older workflows-ref is not passed a flag it rejects" \
+  refs/tags/6.0.3 "$NOT_FOUND" 6.0.3 'by an older script'
 
 # The pull-request job's side: the bumped files are applied only when they still match the hash.
 expect_apply_bump() {
