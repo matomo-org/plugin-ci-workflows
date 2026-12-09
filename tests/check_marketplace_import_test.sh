@@ -83,7 +83,7 @@ run() {
     touch "$WORK/gh.log"
     (cd "$WORK/plugin" && PATH="$FAKE_BIN:$PATH" FAKE_MP="$1" FAKE_MP_CALLS="$WORK/calls" FAKE_GH_LOG="$WORK/gh.log" \
         GITHUB_REPOSITORY=matomo-org/plugin-Example MARKETPLACE_GRACE_SECONDS="${GRACE:-0}" MARKETPLACE_POLL_SECONDS=0 \
-        MARKETPLACE_RESEND="${RESEND:-false}" MARKETPLACE_NEW_TAG="${NEW_TAG:-}" FAKE_GH_LOOKUP="${GH_LOOKUP:-}" \
+        MARKETPLACE_RESEND="${RESEND:-false}" MARKETPLACE_UNREADABLE="${UNREADABLE:-}" FAKE_GH_LOOKUP="${GH_LOOKUP:-}" \
         bash "$SCRIPT" Example "${@:2}" > "$WORK/out" 2>&1)
     code=$?
 }
@@ -103,6 +103,10 @@ run error 6.0.1
 check "an unreadable Marketplace fails without a re-send after three tries" \
     '[[ $code != 0 ]] && ! resent && [[ $(cat "$WORK/calls") == 3 ]]'
 
+UNREADABLE=warn run error 6.0.1
+check "an unreadable Marketplace only warns when a later check will look again" \
+    '[[ $code == 0 ]] && ! resent && grep -q "::warning::Could not read" "$WORK/out"'
+
 run error,listed 6.0.1
 check "one failed Marketplace request is retried rather than failing the run" '[[ $code == 0 ]]'
 
@@ -113,29 +117,20 @@ GRACE=7200 run missing,missing,listed 6.0.1
 check "a recent tag is polled until it is listed, not re-sent" '[[ $code == 0 ]] && ! resent && [[ $(cat "$WORK/calls") == 3 ]]'
 
 run missing 6.0.1
-check "a scheduled run reports a missing version without re-sending it" \
-    '[[ $code != 0 ]] && ! resent && grep -q "by hand to re-send" "$WORK/out"'
+check "a run without re-sending reports a missing version" \
+    '[[ $code != 0 ]] && ! resent && grep -q "MARKETPLACE_RESEND=true once its import time has passed" "$WORK/out"'
 
 # A deadline five seconds out, so the run polls briefly instead of for the whole grace period.
 TAG_TIME=$(git -C "$WORK/plugin" for-each-ref --format='%(creatordate:unix)' refs/tags/6.0.1)
 RESEND=true GRACE=$(( $(date +%s) - TAG_TIME + 5 )) run missing 6.0.1
-check "a person's run does not re-send a tag pushed within the grace period" '[[ $code != 0 ]] && ! resent'
-
-RESEND=true NEW_TAG=6.0.1 run missing 6.0.1
-check "a person's run never re-sends the tag it pushed itself" '[[ $code != 0 ]] && ! resent'
-
-GRACE=300 NEW_TAG=6.0.1 run missing,listed 6.0.1
-check "the tag this run pushed is polled from now, though its commit is older" '[[ $code == 0 ]] && [[ $(cat "$WORK/calls") == 2 ]]'
+check "a re-sending run does not re-send a tag pushed within the grace period" '[[ $code != 0 ]] && ! resent'
 
 RESEND=true run missing,listed 6.0.1
-check "a person's run re-sends a missing version once and then passes" \
+check "a re-sending run re-sends a missing version once and then passes" \
     '[[ $code == 0 ]] && resent && grep -q "after its tag was re-sent" "$WORK/out"'
 check "the re-sent tag is the same tag object" '[[ $(git -C "$WORK/origin.git" rev-parse refs/tags/6.0.1) == "$TAG_OBJECT" ]]'
 check "the release is published again as latest, as it was" \
     'grep -q "releases/77 --raw-field tag_name=6.0.1 --field draft=false --raw-field make_latest=true" "$WORK/gh.log"'
-
-RESEND=true GRACE=300 run missing,listed 6.0.1
-check "a person's run re-sends an older tag whose release it published just now" '[[ $code == 0 ]] && resent'
 
 RESEND=true GH_LOOKUP=error run missing 6.0.1
 check "a failed release lookup leaves the tag alone" \

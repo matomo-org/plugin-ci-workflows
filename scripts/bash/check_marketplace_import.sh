@@ -1,10 +1,12 @@
 #!/bin/bash
 # Checks that each given version reached plugins.matomo.org, which imports a tag when GitHub delivers
 # its push. GitHub does not retry a failed delivery, so a version still missing once the import has
-# had time is reported. When MARKETPLACE_RESEND is true, as for a run a person started, a version
-# whose import time had passed before this run is re-sent once, by deleting the tag and pushing the
-# same tag again: the Marketplace ignores the deletion and imports the new push. A version already
-# listed is never re-sent, since a second import of it mails the developer that it is already published.
+# had time is reported. When MARKETPLACE_RESEND is true, a version whose import time had passed
+# before this run is re-sent once, by deleting the tag and pushing the same tag again: the
+# Marketplace ignores the deletion and imports the new push. A version already listed is never
+# re-sent, since a second import of it mails the developer that it is already published. When
+# MARKETPLACE_UNREADABLE is warn, as for a caller that checks again later, a listing that cannot be
+# read is a warning rather than a failure.
 # Usage: check_marketplace_import.sh <plugin-name> <version>...
 
 set -uo pipefail
@@ -17,8 +19,7 @@ MARKETPLACE_URL="${MARKETPLACE_URL:-https://plugins.matomo.org}"
 GRACE_SECONDS="${MARKETPLACE_GRACE_SECONDS:-300}"
 POLL_SECONDS="${MARKETPLACE_POLL_SECONDS:-30}"
 RESEND="${MARKETPLACE_RESEND:-false}"
-# The version this run tagged, which is never re-sent however long the steps before this one took.
-NEW_TAG="${MARKETPLACE_NEW_TAG:-}"
+UNREADABLE="${MARKETPLACE_UNREADABLE:-error}"
 
 if [[ -z "$PLUGIN_NAME" || -z "$GITHUB_REPOSITORY" ]]; then
     echo "Usage: $0 <plugin-name> <version>..." >&2
@@ -156,27 +157,26 @@ for version in "$@"; do
         echo "::warning::Could not read the Matomo version $version requires from its plugin.json, so whether it reached the Marketplace was not checked."
         continue
     fi
-    # The tag this run pushed gets the whole grace period from now, since the commit it tags can be older.
-    if [[ "$version" == "$NEW_TAG" ]]; then
-        deadline=$(( $(date +%s) + GRACE_SECONDS ))
-    else
-        deadline=$(( $(pushed_at "$version") + GRACE_SECONDS ))
-    fi
+    deadline=$(( $(pushed_at "$version") + GRACE_SECONDS ))
     # Only a tag whose import time had passed before this check is re-sent.
     overdue=false
-    (( $(date +%s) >= deadline )) && [[ "$version" != "$NEW_TAG" ]] && overdue=true
+    (( $(date +%s) >= deadline )) && overdue=true
     state=$(wait_for "$version" "$major" "$deadline")
     case "$state" in
         listed) echo "$PLUGIN_NAME $version is on the Marketplace."; continue ;;
         superseded) echo "$PLUGIN_NAME $version was not found, but a later version is on the Marketplace."; continue ;;
         absent) echo "$PLUGIN_NAME is not on the Marketplace, so $version was not checked."; continue ;;
         unknown)
-            echo "::error::Could not read the Marketplace listing for $PLUGIN_NAME, so whether $version reached it is unknown. Run the workflow again later to check."
-            status=1
+            if [[ "$UNREADABLE" == warn ]]; then
+                echo "::warning::Could not read the Marketplace listing for $PLUGIN_NAME, so whether $version reached it is unknown. A later check will look again."
+            else
+                echo "::error::Could not read the Marketplace listing for $PLUGIN_NAME, so whether $version reached it is unknown. Run the check again later."
+                status=1
+            fi
             continue ;;
     esac
     if [[ "$RESEND" != true || "$overdue" != true ]]; then
-        echo "::error::$PLUGIN_NAME $version is not on the Marketplace, so its webhook delivery probably failed. Run the Weekly release workflow on this branch by hand to re-send it."
+        echo "::error::$PLUGIN_NAME $version is not on the Marketplace, so its webhook delivery probably failed. Run the check with MARKETPLACE_RESEND=true once its import time has passed to re-send it."
         status=1
         continue
     fi
