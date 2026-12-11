@@ -176,6 +176,24 @@ jobs:
       - name: Check the Codex review workflow's security invariants
         run: bash tests/codex_review_invariants_test.sh
 
+  test-autofix:
+    name: Test autofix guard and invariants
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same reason as the Codex review invariants above: fail closed, not on what the image ships.
+      - name: Install the YAML parser the invariants need
+        run: python3 -c 'import yaml' || { sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml; }
+
+      # The guard is the only gate between the agent's patch and the write token.
+      - name: Check the tests/-only guard against real patches
+        run: bash tests/test_autofix_guard_test.sh
+
+      - name: Check the test autofix workflow's security invariants
+        run: bash tests/test_autofix_invariants_test.sh
+
   actionlint:
     name: Workflow lint
     runs-on: ubuntu-24.04

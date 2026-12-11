@@ -1,0 +1,434 @@
+name: Test autofix
+
+# Opens a draft pull request that fixes a plugin's failing tests on a development branch. The caller
+# triggers on `workflow_run` of the plugin's test workflow, so this runs after that workflow fails.
+#
+# The jobs are split by what they may hold:
+#   preflight    actions: write, to rerun the failed jobs once and read their logs. No secret.
+#   screenshots  the build-artifacts credentials, to download the failed UI run's screenshots. No
+#                write permission.
+#   agent        OPENAI_API_KEY and contents: read only. Codex runs here, with no network, and its
+#                output is a patch, never a push.
+#   push-pr      contents: write and pull-requests: write. It refuses any patch that changes a path
+#                outside tests/, then opens a DRAFT pull request. It never approves or merges one.
+#   approve-runs actions: write, and only when the caller sets approve-held-runs. It approves the
+#                CI runs GitHub holds on the commit push-pr made, so the tests run. It does not
+#                approve the pull request.
+on:
+  workflow_call:
+    inputs:
+      branches:
+        description: "Whitespace-separated development branches whose failures are fixed"
+        required: false
+        type: string
+        default: '5.x-dev 6.x-dev'
+      fix-branch-prefix:
+        description: "Prefix of the fix branch. The base branch is appended, e.g. automated/test-fixes-6.x-dev"
+        required: false
+        type: string
+        default: 'automated/test-fixes-'
+      rerun-first:
+        description: "Rerun the failed jobs once, and fix only when they fail again"
+        required: false
+        type: boolean
+        default: true
+      rerun-wait-minutes:
+        description: "How long preflight waits for that rerun to finish"
+        required: false
+        type: number
+        default: 90
+      approve-held-runs:
+        description: "Approve the CI runs GitHub holds on the fix commit, so the tests start without a person. Off: a person clicks Approve and run."
+        required: false
+        type: boolean
+        default: false
+      matomo-core-repository:
+        description: "Matomo core repository checked out, read only, as context for the agent"
+        required: false
+        type: string
+        default: 'matomo-org/matomo'
+      workflows-ref:
+        description: "Ref of this repository to take the prompt and scripts from"
+        required: false
+        type: string
+        default: 'main'
+      codex-model:
+        description: "Model passed to openai/codex-action"
+        required: false
+        type: string
+        default: 'gpt-5.6-sol'
+      codex-effort:
+        description: "Reasoning effort passed to openai/codex-action: minimal, low, medium, high, or xhigh"
+        required: false
+        type: string
+        default: 'xhigh'
+    secrets:
+      OPENAI_API_KEY:
+        description: "OpenAI API key used by openai/codex-action"
+        required: true
+      ARTIFACTS_HTTP_USER:
+        description: "User for builds-artifacts.matomo.org. Without it and ARTIFACTS_HTTP_PASSWORD, no screenshot is downloaded and the agent cannot re-baseline one."
+        required: false
+      ARTIFACTS_HTTP_PASSWORD:
+        description: "Password for builds-artifacts.matomo.org"
+        required: false
+
+permissions:
+  contents: none
+
+# In a reusable workflow ${{ github.workflow }} is the CALLER's name, so a group built from it can
+# deadlock against the caller's. One lane per base branch, queued rather than cancelled: a second
+# failure on the same branch waits, and then finds the fix pull request open.
+concurrency:
+  group: test-autofix-shared-${{ github.event.workflow_run.head_branch || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  preflight:
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: write # rerun the failed jobs; read their logs
+      contents: read # the branch head check
+      pull-requests: read # the open fix pull request check
+    outputs:
+      should_run: ${{ steps.preflight.outputs.should_run }}
+      base_branch: ${{ steps.preflight.outputs.base_branch }}
+      head_sha: ${{ steps.preflight.outputs.head_sha }}
+      fix_branch: ${{ steps.preflight.outputs.fix_branch }}
+      run_url: ${{ steps.preflight.outputs.run_url }}
+      failed_jobs: ${{ steps.preflight.outputs.failed_jobs }}
+      has_ui: ${{ steps.preflight.outputs.has_ui }}
+    steps:
+      - name: Check out the autofix scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/plugin-ci-workflows
+          ref: ${{ inputs.workflows-ref }}
+          path: autofix-tools
+          persist-credentials: false
+
+      # Every value from the triggering run goes through env, never into the script text: a branch
+      # name is chosen by whoever pushed it.
+      - name: Preflight
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCHES: ${{ inputs.branches }}
+          FIX_BRANCH_PREFIX: ${{ inputs.fix-branch-prefix }}
+          RERUN_FIRST: ${{ inputs.rerun-first }}
+          RERUN_WAIT_MINUTES: ${{ inputs.rerun-wait-minutes }}
+          LOGS_DIR: ${{ runner.temp }}/logs
+        run: bash autofix-tools/scripts/bash/test_autofix_preflight.sh
+
+      - name: Upload the failed jobs' logs
+        if: ${{ steps.preflight.outputs.should_run == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-autofix-logs
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
+          overwrite: true
+
+  screenshots:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.should_run == 'true' && needs.preflight.outputs.has_ui == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      # The API lists only the screenshots that failed, as {"<name>.png": "/<repo>/<branch>/<run>/processed/<name>.png"}.
+      # Each name and path is checked before it becomes a file name or a URL. A failure here is a
+      # warning: the agent can still fix specs and expected files without the screenshots.
+      - name: Download the failed run's screenshots
+        env:
+          HTTP_USER: ${{ secrets.ARTIFACTS_HTTP_USER }}
+          HTTP_PASSWORD: ${{ secrets.ARTIFACTS_HTTP_PASSWORD }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          OUT: ${{ runner.temp }}/screenshots
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          if [ -z "$HTTP_USER" ] || [ -z "$HTTP_PASSWORD" ]; then
+            echo "::warning::ARTIFACTS_HTTP_USER or ARTIFACTS_HTTP_PASSWORD is not set, so no screenshot was downloaded."
+            exit 0
+          fi
+          host=builds-artifacts.matomo.org
+          netrc="$RUNNER_TEMP/netrc"
+          (umask 077 && printf 'machine %s login %s password %s\n' "$host" "$HTTP_USER" "$HTTP_PASSWORD" > "$netrc")
+          trap 'rm -f "$netrc"' EXIT
+          list="$RUNNER_TEMP/screenshots.json"
+          status=$(curl -sS --netrc-file "$netrc" -m 160 -o "$list" -w '%{http_code}' \
+            "https://$host/api/$GITHUB_REPOSITORY/$RUN_ID") || status=000
+          if [ "$status" != 200 ]; then
+            echo "::warning::The screenshot list returned HTTP $status (302 means the credentials were refused), so no screenshot was downloaded."
+            exit 0
+          fi
+          count=0
+          while IFS=$'\t' read -r name path; do
+            if ! [[ "$name" =~ ^[A-Za-z0-9_.-]+\.png$ ]] || [[ "$path" != "/$GITHUB_REPOSITORY/"* ]] || [[ "$path" == *..* ]]; then
+              echo "::warning::Skipped an unexpected entry in the screenshot list: $name"
+              continue
+            fi
+            if curl -fsS --netrc-file "$netrc" -m 160 -o "$OUT/$name" "https://$host$path"; then
+              count=$((count + 1))
+            else
+              rm -f "$OUT/$name"
+              echo "::warning::Could not download $name."
+            fi
+          done < <(jq -r 'if type == "object" then to_entries[] | "\(.key)\t\(.value)" else empty end' "$list")
+          echo "Downloaded $count screenshot(s)."
+
+      - name: Upload the screenshots
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-autofix-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  agent:
+    needs: [preflight, screenshots]
+    # screenshots is skipped when no UI job failed, so this needs a status function to run after it.
+    if: ${{ !cancelled() && needs.preflight.outputs.should_run == 'true' && needs.screenshots.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      has_patch: ${{ steps.patch.outputs.has_patch }}
+    steps:
+      - name: Check out the plugin at the failing commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.head_sha }}
+          path: plugin
+          persist-credentials: false
+
+      - name: Check out Matomo core for context
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.matomo-core-repository }}
+          ref: ${{ needs.preflight.outputs.base_branch }}
+          path: core
+          fetch-depth: 50 # enough recent history to find the core change behind a failure
+          persist-credentials: false
+
+      - name: Check out the autofix prompt
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/plugin-ci-workflows
+          ref: ${{ inputs.workflows-ref }}
+          path: autofix-tools
+          persist-credentials: false
+
+      - name: Download the failed jobs' logs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: test-autofix-logs
+          path: ${{ runner.temp }}/logs
+
+      # By pattern, so a run with no screenshot artifact downloads nothing instead of failing.
+      - name: Download the screenshots
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: test-autofix-screenshots
+          merge-multiple: true
+          path: ${{ runner.temp }}/screenshots
+
+      - name: Write the prompt
+        env:
+          REPOSITORY: ${{ github.repository }}
+          BASE_BRANCH: ${{ needs.preflight.outputs.base_branch }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          FAILED_JOBS: ${{ needs.preflight.outputs.failed_jobs }}
+          RUN_URL: ${{ needs.preflight.outputs.run_url }}
+          LOGS_DIR: ${{ runner.temp }}/logs
+          SCREENSHOTS_DIR: ${{ runner.temp }}/screenshots
+          CORE_DIR: ${{ github.workspace }}/core
+          PROMPT_OUT: ${{ runner.temp }}/test-autofix-prompt.md
+        run: |
+          set -euo pipefail
+          mkdir -p "$SCREENSHOTS_DIR" "$RUNNER_TEMP/result"
+          python3 -I - autofix-tools/artifacts/test-autofix-prompt.md <<'PY'
+          import os, re, sys
+          names = ["REPOSITORY", "BASE_BRANCH", "HEAD_SHA", "FAILED_JOBS", "RUN_URL",
+                   "LOGS_DIR", "SCREENSHOTS_DIR", "CORE_DIR"]
+          text = open(sys.argv[1]).read()
+          text = re.sub(r"\{\{(" + "|".join(names) + r")\}\}", lambda m: os.environ[m.group(1)], text)
+          left = re.findall(r"\{\{[A-Z_]+\}\}", text)
+          if left:
+              sys.exit("Unknown placeholders in the prompt: " + ", ".join(sorted(set(left))))
+          open(os.environ["PROMPT_OUT"], "w").write(text)
+          PY
+
+      # workspace-write lets Codex change the plugin checkout and nothing outside it, with no network.
+      # drop-sudo stops it reading the key from the runner's memory. allow-bots: a scheduled run's
+      # actor can be github-actions[bot]; preflight has already limited the trigger to this
+      # repository's own development branches.
+      - name: Run Codex
+        uses: openai/codex-action@10cb888d2ed3b99867f7e7ccff174a861a75aeb6 # v1.9
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          model: ${{ inputs.codex-model }}
+          effort: ${{ inputs.codex-effort }}
+          prompt-file: ${{ runner.temp }}/test-autofix-prompt.md
+          output-file: ${{ runner.temp }}/result/summary.md
+          codex-home: ${{ runner.temp }}/codex-home
+          working-directory: ${{ github.workspace }}/plugin
+          sandbox: workspace-write
+          safety-strategy: drop-sudo
+          allow-bots: 'true'
+
+      - name: Make the patch
+        id: patch
+        working-directory: plugin
+        env:
+          RESULT: ${{ runner.temp }}/result
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULT"
+          touch "$RESULT/summary.md"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "has_patch=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The agent changed nothing."
+          else
+            git diff --cached --binary > "$RESULT/agent.patch"
+            echo "has_patch=true" >> "$GITHUB_OUTPUT"
+            git diff --cached --stat
+          fi
+          { echo "## Agent summary"; echo; cat "$RESULT/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the patch and summary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-autofix-result
+          path: ${{ runner.temp }}/result
+          retention-days: 7
+          overwrite: true
+
+  push-pr:
+    needs: [preflight, agent]
+    if: ${{ !cancelled() && needs.agent.outputs.has_patch == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the fix branch
+      pull-requests: write # open the draft pull request and label it
+    outputs:
+      head_sha: ${{ steps.pr.outputs.pull-request-head-sha }}
+    steps:
+      - name: Check out the autofix scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matomo-org/plugin-ci-workflows
+          ref: ${{ inputs.workflows-ref }}
+          path: autofix-tools
+          persist-credentials: false
+
+      - name: Check out the plugin at the failing commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.head_sha }}
+          path: plugin
+          persist-credentials: false
+
+      - name: Download the patch and summary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: test-autofix-result
+          path: ${{ runner.temp }}/result
+
+      # The only gate between the agent's output and the write token. Nothing below may run if it fails.
+      - name: Apply the patch, tests/ only
+        env:
+          PATCH: ${{ runner.temp }}/result/agent.patch
+        run: bash autofix-tools/scripts/bash/test_autofix_guard.sh plugin "$PATCH"
+
+      # The summary is the agent's text. Each @ gets a zero-width space after it, so the body
+      # mentions nobody.
+      - name: Write the pull request body
+        env:
+          BASE_BRANCH: ${{ needs.preflight.outputs.base_branch }}
+          FAILED_JOBS: ${{ needs.preflight.outputs.failed_jobs }}
+          RUN_URL: ${{ needs.preflight.outputs.run_url }}
+          SUMMARY: ${{ runner.temp }}/result/summary.md
+          BODY: ${{ runner.temp }}/body.md
+        run: |
+          set -euo pipefail
+          {
+            echo "Automated fix for failing tests on \`$BASE_BRANCH\`. It changes files under \`tests/\` only."
+            echo
+            echo "- Failed job(s): $FAILED_JOBS"
+            echo "- CI run: $RUN_URL"
+            echo
+            echo "A person must review this pull request. The workflow does not approve or merge it."
+            echo
+            echo "## Agent summary"
+            echo
+            sed 's/@/@\xe2\x80\x8b/g' "$SUMMARY"
+            echo
+            echo "---"
+            echo "Generated by [plugin-test-autofix](https://github.com/matomo-org/plugin-ci-workflows#test-autofix)."
+          } > "$BODY"
+
+      - name: Open the draft pull request
+        id: pr
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          path: plugin
+          token: ${{ github.token }}
+          base: ${{ needs.preflight.outputs.base_branch }}
+          branch: ${{ needs.preflight.outputs.fix_branch }}
+          add-paths: tests
+          commit-message: Fix failing tests on ${{ needs.preflight.outputs.base_branch }} [no_release]
+          author: github-actions[bot] <${{ env.BOT_EMAIL }}>
+          committer: github-actions[bot] <${{ env.BOT_EMAIL }}>
+          title: Fix failing tests on ${{ needs.preflight.outputs.base_branch }} [no_release]
+          body-path: ${{ runner.temp }}/body.md
+          labels: Needs Review
+          draft: true
+
+  approve-runs:
+    needs: push-pr
+    if: ${{ !cancelled() && inputs.approve-held-runs && needs.push-pr.outputs.head_sha != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # approve the held runs
+    steps:
+      # GITHUB_TOKEN opened the pull request, so GitHub holds its pull_request runs. Only runs on the
+      # commit push-pr made, from this repository, are approved. This approves CI runs only; the
+      # pull request still needs a person's review.
+      - name: Approve the held CI runs on the fix commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.push-pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          approved=" "
+          for _ in $(seq 1 12); do
+            while read -r id; do
+              [[ "$approved" == *" $id "* ]] && continue
+              approved+="$id "
+              if out=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/approve" 2>&1); then
+                echo "Approved held run $id."
+              else
+                echo "::warning::Could not approve held run $id: $out"
+              fi
+            done < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD_SHA&event=pull_request" \
+              --jq '.workflow_runs[] | select(.conclusion == "action_required")
+                    | select(.head_repository.full_name == env.GITHUB_REPOSITORY) | .id')
+            sleep 10
+          done

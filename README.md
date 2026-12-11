@@ -40,6 +40,7 @@ The `plugin-` prefix is what marks a reusable workflow as part of the public sur
 | [`plugin-hook-check.yml`](#hook-check) | Reusable workflow | Fails when a plugin's vendored pre-push hook has drifted from the copy here |
 | [`plugin-ci.yml`](#plugins-ci) | Reusable workflow | The whole pull request check set behind one caller |
 | [`plugin-codex-review.yml`](#codex-review) | Reusable workflow | Runs the Codex pull request review when a maintainer applies the trigger label |
+| [`plugin-test-autofix.yml`](#test-autofix) | Reusable workflow | Opens a draft pull request that fixes a development branch's failing tests, changing only files under `tests/` |
 | [`plugin-branch-sweep.yml`](#branch-sweep) | Reusable workflow | Dispatches the weekly build for each maintained branch that is not the default one |
 | [`plugin-dev-release.yml`](#weekly-release) | Reusable workflow | Releases a development branch's new `plugin.json` version, dating its changelog entry on the day |
 | [`plugin-release-date-check.yml`](#weekly-release) | Reusable workflow | Fails a changelog date written by hand in a plugin that uses the weekly release, a changelog entry waiting for a version bump, and a pull request that changes a released version's changelog entry |
@@ -524,6 +525,77 @@ Who can start a review: the label is a trigger, not an authorisation check. Anyo
 Refs into our own organisations — the review actions and the agent skills — track `main` on purpose, as they do elsewhere in this repository. Third-party actions are pinned to a full commit SHA. The distinction matters more here than in the other workflows, because these jobs hold `OPENAI_API_KEY`, `TESTS_ACCESS_TOKEN` and write permission on the calling repository, so a change to either of those repositories takes effect on the next review with those credentials in scope. Pin `review-actions-ref` and `matomo-agent-skills-ref` to SHAs for a caller that needs that fixed.
 
 The security model, the trust boundaries and the review prompt are documented in `review/README.md` in the review actions repository.
+
+### Test autofix
+
+Opens a draft pull request that fixes a plugin's failing tests on a development branch. The plugin's test workflow fails, the caller's `workflow_run` trigger starts this workflow, Codex fixes the tests from the failed jobs' logs, and a person reviews the result. It is the CI form of the weekly test-fix sweep that has been run by hand, and it keeps that sweep's main rule: **it changes files under `tests/` only, and it never approves or merges a pull request.**
+
+What one run does:
+
+1. **preflight** checks the failed run again: from this repository, started by `push`, `schedule` or `workflow_dispatch`, on one of `branches`, and still the branch's head. It stops when a fix pull request is already open for the branch. With `rerun-first`, it reruns the failed jobs once and waits; most failures on a commit that passed before are flakes, and a rerun costs no agent run. It then saves the failed jobs' logs.
+2. **screenshots**, when a UI job failed, downloads the screenshots that failed from `builds-artifacts.matomo.org`. The API asks for a login even for public plugins, so without `ARTIFACTS_HTTP_USER` and `ARTIFACTS_HTTP_PASSWORD` it downloads nothing and the agent cannot re-baseline a screenshot.
+3. **agent** runs `openai/codex-action` in the plugin checkout with `sandbox: workspace-write` and `safety-strategy: drop-sudo`, with Matomo core at the same branch beside it for context. Its prompt is [`artifacts/test-autofix-prompt.md`](artifacts/test-autofix-prompt.md). Its output is a patch and a summary, never a push.
+4. **push-pr** applies the patch with [`scripts/bash/test_autofix_guard.sh`](scripts/bash/test_autofix_guard.sh), which refuses any change outside `tests/`, a symlink or a submodule, and then opens a **draft** pull request from `automated/test-fixes-<branch>`, labelled `Needs Review`, as `github-actions[bot]`.
+5. **approve-runs**, only with `approve-held-runs`, approves the CI runs that GitHub holds on that commit.
+
+| Input | Required | Default | Description |
+| --- | --- | --- | --- |
+| `branches` | no | `5.x-dev 6.x-dev` | Development branches whose failures are fixed |
+| `fix-branch-prefix` | no | `automated/test-fixes-` | Prefix of the fix branch; the base branch is appended. The default ends in `-6.x-dev`, which the generated test workflow's `'**.x-dev'` push filter matches |
+| `rerun-first` | no | `true` | Rerun the failed jobs once, and fix only when they fail again |
+| `rerun-wait-minutes` | no | `90` | How long preflight waits for that rerun |
+| `approve-held-runs` | no | `false` | Approve the CI runs GitHub holds on the fix commit. Off, a person clicks *Approve and run* |
+| `matomo-core-repository` | no | `matomo-org/matomo` | Core checked out, read only, as context |
+| `workflows-ref` | no | `main` | Ref of this repository to take the prompt and scripts from |
+| `codex-model` | no | `gpt-5.6-sol` | Model passed to `openai/codex-action` |
+| `codex-effort` | no | `xhigh` | Reasoning effort passed to `openai/codex-action` |
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | yes | Only the agent job receives it, and that job can only read |
+| `ARTIFACTS_HTTP_USER` | no | Login for `builds-artifacts.matomo.org`. Only the screenshots job receives it |
+| `ARTIFACTS_HTTP_PASSWORD` | no | Password for the same |
+
+```yaml
+# Save as .github/workflows/test-autofix.yml on the default branch: GitHub only reads a
+# workflow_run trigger from there. It still covers runs on every branch in `branches:`.
+name: Test autofix
+
+on:
+  workflow_run:
+    # The `name:` of the plugin's test workflow, which generate:test-action sets per plugin.
+    workflows: ['Plugin MyPlugin Tests']
+    types: [completed]
+    branches: ['5.x-dev', '6.x-dev']
+
+permissions: {}
+
+jobs:
+  autofix:
+    # A workflow_run runs with this repository's secrets even when a fork's pull request started
+    # the failed run. Keep this condition; preflight checks the same things again.
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.event != 'pull_request' }}
+    uses: matomo-org/plugin-ci-workflows/.github/workflows/plugin-test-autofix.yml@main
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ARTIFACTS_HTTP_USER: ${{ secrets.ARTIFACTS_HTTP_USER }}
+      ARTIFACTS_HTTP_PASSWORD: ${{ secrets.ARTIFACTS_HTTP_PASSWORD }}
+```
+
+As with Codex review, name the secrets rather than using `secrets: inherit`, and declare no `concurrency` in the caller. This workflow queues one run per base branch itself.
+
+**Why the pull request's CI waits for an approval.** The pull request is opened with `GITHUB_TOKEN`, which needs the organisation setting "Allow GitHub Actions to create and approve pull requests" (already on for the weekly release). GitHub then holds the pull request's runs as `action_required`. By default a person approves them with *Approve and run*, so a person sees each fix before its tests run. `approve-held-runs: true` makes the workflow approve them instead, as the weekly release does for its own pull requests; it approves only runs on the commit it made, and it still does not approve the pull request. A token from a GitHub App would avoid the hold altogether, at the price of an App to create and maintain; a person's token is not a good substitute, because it carries that person's access to every repository they can write to.
+
+**Where each permission goes.** `actions: write` is held by preflight (to rerun the failed jobs and read their logs) and by approve-runs. `contents: write` and `pull-requests: write` are held by push-pr alone. The agent job holds `contents: read` and the OpenAI key, and nothing else. [`tests/test_autofix_invariants_test.sh`](tests/test_autofix_invariants_test.sh) asserts this split, and [`tests/test_autofix_guard_test.sh`](tests/test_autofix_guard_test.sh) tests each refusal of the guard with a real patch.
+
+**What it does not do yet.** It does not refresh an open fix pull request, iterate on a fix whose CI still fails, or detect a screenshot that alternates between two renderings. A person reviews the draft and takes it from there.
 
 ### Changelog conflicts
 
