@@ -51,8 +51,11 @@ RISKY_ATTRIBUTE = re.compile(
 ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);?")
 # A URL ends at the first character a URL cannot hold unencoded, such as a space or a CJK bracket.
 URL_BODY = r"[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]*"
-URL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//{URL_BODY}|www\.{URL_BODY}|(?:javascript|data|vbscript):", re.IGNORECASE)
-SCRIPT_SCHEME = re.compile(r"(?:javascript|data|vbscript):")
+# "data:" only as a data URL, which has a comma after its optional media type, so the word for "date" in
+# Lithuanian, Italian or Portuguese, as in "data: %s" or "data: 1/5/2024,", is not one.
+SCRIPT_SCHEME_PATTERN = r"(?:javascript|vbscript):|data:\s*(?:[a-z][a-z0-9!#$&^_.+-]*/[a-z0-9!#$&^_.+-]+\s*)?(?:;[^,]*)?,"
+URL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//{URL_BODY}|www\.{URL_BODY}|{SCRIPT_SCHEME_PATTERN}", re.IGNORECASE)
+SCRIPT_SCHEME = re.compile(SCRIPT_SCHEME_PATTERN)
 TEMPLATE = re.compile(r"\{\{|\{%|\$\{")
 # A lone surrogate is valid JSON to Python, but PHP's json_decode rejects the whole file over it.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
