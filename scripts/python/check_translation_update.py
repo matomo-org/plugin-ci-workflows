@@ -44,6 +44,9 @@ ATTRIBUTE_BREAK = re.compile(r"[\"'`][\s/]*(?:[A-Za-z_:][-A-Za-z0-9_:.]*[\s/]+)*
 # An attribute that runs script, loads something or restyles the page, given a value. Looked for anywhere,
 # not only after a quote, as junk such as '"; ' or '"x=y ' can come between them. An "=" followed by ">"
 # gives no value, so a quoted menu name such as '"Online => Settings"' is not one.
+# An apostrophe written onto a letter, as in Maltese "b'ID = %1$s", only counts as a quote above when what
+# follows it is not text the English already has outside a quote.
+ELISION = re.compile(r"(?<=[^\W\d_])'")
 RISKY_ATTRIBUTE = re.compile(
     r"(?<![-\w:.])(?:on[a-z]+|style|href|src|srcset|action|formaction|xlink:href|background|poster)\s*=(?!\s*>)",
     re.IGNORECASE,
@@ -54,7 +57,8 @@ URL_BODY = r"[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]*"
 # "data:" only as a data URL, which has a comma after its optional media type, so the word for "date" in
 # Lithuanian, Italian or Portuguese, as in "data: %s" or "data: 1/5/2024,", is not one.
 SCRIPT_SCHEME_PATTERN = r"(?:javascript|vbscript):|data:\s*(?:[a-z][a-z0-9!#$&^_.+-]*/[a-z0-9!#$&^_.+-]+\s*)?(?:;[^,]*)?,"
-URL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//{URL_BODY}|www\.{URL_BODY}|{SCRIPT_SCHEME_PATTERN}", re.IGNORECASE)
+# A "www." with nothing after it is the word ending a sentence, as in Polish "żądania WWW.", not a host.
+URL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//{URL_BODY}|www\.(?![\s.,;:!?)\]}}]|$){URL_BODY}|{SCRIPT_SCHEME_PATTERN}", re.IGNORECASE)
 SCRIPT_SCHEME = re.compile(SCRIPT_SCHEME_PATTERN)
 TEMPLATE = re.compile(r"\{\{|\{%|\$\{")
 # A lone surrogate is valid JSON to Python, but PHP's json_decode rejects the whole file over it.
@@ -282,6 +286,21 @@ def unescaped(text):
     return text
 
 
+def attribute_breaks(translation, source):
+    # Each unquoted occurrence in the English excuses one elided match, so repeating it is still caught.
+    unquoted = ATTRIBUTE_BREAK.sub(" ", source.lower())
+    used = {}
+    count = 0
+    for match in ATTRIBUTE_BREAK.finditer(translation):
+        if ELISION.match(translation, match.start()):
+            tail = re.escape(match.group()[1:].lstrip(" \t\n\r\f\v/").lower())
+            if used.get(tail, 0) < len(re.findall(r"(?<![-\w:.])" + tail, unquoted)):
+                used[tail] = used.get(tail, 0) + 1
+                continue
+        count += 1
+    return count
+
+
 def urls(text):
     # Not folded as domains() is: "（" would become "(", which a URL can hold, and a host split by a
     # full-width full stop is caught as a domain.
@@ -333,7 +352,7 @@ def problems(translation, source, previous=None):
     if loose:
         yield "has a < that starts markup outside a tag the English has"
     # Counted rather than compared, as the name can be a translated word: '"Plugins => Add new"'.
-    if len(ATTRIBUTE_BREAK.findall(translation)) > len(ATTRIBUTE_BREAK.findall(source)):
+    if attribute_breaks(translation, source) > len(ATTRIBUTE_BREAK.findall(source)):
         yield "has a quote followed by an attribute, which the English does not"
     if occurrences(RISKY_ATTRIBUTE, translation.lower()) - occurrences(RISKY_ATTRIBUTE, source.lower()):
         yield "has an event handler or other risky attribute, which the English does not"

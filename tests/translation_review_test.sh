@@ -36,6 +36,8 @@ EN='{"Demo": {
   "Big": "Up to 1,000,000 visits",
   "Since": "Since 1/5/2024",
   "Years": "From 2019 to 2024",
+  "Id": "An import exists for site with ID = %1$s",
+  "Web": "after a web request finishes",
   "Long": "This report shows the visits of the period you have selected"
 }}'
 
@@ -289,6 +291,18 @@ expect 1 'a style attribute in place of a quoted name' "$BASE" "$(fr Menu 'Vai a
 expect 0 'a quoted menu name that starts with "on"' "$BASE" "$(fr Menu 'Vai a "Online => Aggiungi nuovo"')"
 
 # A base the check cannot read is an error, not a pass or a rejection.
+# Maltese writes "b'" for "with" onto the next word, and Polish ends a sentence with "WWW." for "web".
+expect 0 "an apostrophe written onto the English's ID =" "$BASE" "$(fr Id "Diġà teżisti importazzjoni għas-sit b'ID = %1\$s")"
+expect 1 "the English's ID = written onto twice" "$BASE" "$(fr Id "Sit b'ID = %1\$s b'ID = x")"
+expect 1 "an apostrophe written onto an attribute the English lacks" "$BASE" "$(fr Id "Sit b'title=x ID = %1\$s")"
+expect 1 "an apostrophe written onto a boolean attribute before the English's ID =" "$BASE" "$(fr Id "Sit b'autofocus ID = %1\$s")"
+expect 1 "a double quote before the English's ID =" "$BASE" "$(fr Id 'Sit "ID = %1$s')"
+expect 1 "an apostrophe after a space before the English's ID =" "$BASE" "$(fr Id "Sit ' ID = %1\$s")"
+expect 1 'an apostrophe written onto a quoted name the English has' "$BASE" "$(fr Menu "Vai a \"Plugins => Add new\" x'Plugins =>")"
+expect 0 'WWW. ending a sentence' "$BASE" "$(fr Web 'po zakończeniu żądania WWW. Ten plik')"
+expect 0 'WWW. ending the string' "$BASE" "$(fr Web 'po zakończeniu żądania WWW.')"
+expect 1 'a www. host the English lacks' "$BASE" "$(fr Web 'po zakończeniu żądania www.evil')"
+expect 1 'a www. host behind a placeholder' "$BASE" "$(fr Web 'po zakończeniu żądania www.%s')"
 expect 2 'no lang/en.json at the base' "$BASE" "$(fr NoArgs 'Terminé')" 'git switch -q 6.x-dev && git rm -q lang/en.json && git commit -qm drop && git switch -q translationupdates'
 
 # Nothing from a string or an unknown key reaches the output, where it could forge a workflow command.
