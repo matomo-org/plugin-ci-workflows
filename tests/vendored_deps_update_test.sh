@@ -217,6 +217,28 @@ dir=$(make_plugin root-only-string)
 rescoped_with "\$class = 'Bar\\\\' . \$name;" "$dir"
 expect "a string that is only a scoped root and a separator is reported" 0 "$dir" "gained the string Bar" 'Composer\Autoload'
 
+dir=$(make_plugin bare-root-string)
+rescoped_with "\$namespace = class_exists(\$a) ? 'Other' : 'Bar';" "$dir"
+expect "a string that is only a scoped root is reported, without its closing quote" 0 "$dir" "gained the string Bar without" 'Composer\Autoload'
+
+dir=$(make_plugin bare-root-separator-string)
+rescoped_with "foreach ([\"\\\\Bar\"] as \$namespace) {}" "$dir"
+expect "a double-quoted scoped root with a leading separator is reported" 0 "$dir" 'gained the string \\\\Bar without' 'Composer\Autoload'
+
+dir=$(make_plugin known-bare-root-string)
+rescoped_with "\$namespace = 'Bar';" "$dir"
+git -C "$dir" -c user.email=t@t -c user.name=t commit -qm known -- vendor/prefixed
+rescoped_with "\$namespace = \"\\\\Bar\";" "$dir"
+expect_no_string_warning "a bare scoped root the tree already had is not reported again" "$dir"
+
+dir=$(make_plugin prefixed-root-string)
+rescoped_with "\$namespace = 'Matomo\\\\Dependencies\\\\Foo\\\\Bar';" "$dir"
+expect_no_string_warning "a scoped root that carries the prefix is not reported" "$dir"
+
+dir=$(make_plugin lookalike-root-string)
+rescoped_with "\$word = 'Barn';" "$dir"
+expect_no_string_warning "a word that merely starts with a scoped root is not reported" "$dir"
+
 dir=$(make_plugin colon-path)
 printf '<?php\n%s\n' "\$class = 'Bar\\\\Baz';" > "$dir/vendor/prefixed/foo/src/a:'Bar,b.php"
 expect "a path with a colon, a quote and a comma is split at the string and escaped in the annotation" 0 "$dir" \

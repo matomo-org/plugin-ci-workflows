@@ -71,9 +71,11 @@ rm -f "$namespaces"
 [ -n "$roots" ] || exit 0
 
 # A quote, an optional leading backslash, then a scoped root followed by a namespace separator and
-# optionally more of the name, since a package may append the rest itself. Either separator may be
-# doubled, as it is inside a PHP string literal.
-pattern="['\"]"'\\{0,2}('"$roots"')\\{1,2}([A-Za-z_][A-Za-z0-9_\\]{0,200})?'
+# optionally more of the name, since a package may append the rest itself, or by the closing quote, since
+# a package may pick a root such as 'phpseclib3' at runtime and append the separator itself. Either
+# separator may be doubled, as it is inside a PHP string literal.
+quote="['\"]"
+pattern="$quote"'\\{0,2}('"$roots"')(\\{1,2}([A-Za-z_][A-Za-z0-9_\\]{0,200})?|'"$quote"')'
 # A scoped root can itself be Matomo, and then the pattern matches the prefixed form as well. Anchored
 # at the end, since the match has no colon and the path before it can.
 prefixed=":['\"]"'\\{0,2}Matomo\\{1,2}Dependencies\\{1,2}'"$plugin_name"'\\{1,2}[^:]*$'
@@ -101,8 +103,14 @@ fi
       # Not NR == FNR, which an empty first file makes true of every line.
       # Either quote, any leading separator dropped, and each separator single or doubled: all name
       # the same class.
-      function normalise(s,  out, i, c) {
+      # The opening quote dropped, and the closing one a bare root is matched with.
+      function unquote(s) {
         s = substr(s, 2)
+        if (substr(s, length(s)) !~ /[A-Za-z0-9_\\]/) s = substr(s, 1, length(s) - 1)
+        return s
+      }
+      function normalise(s,  out, i, c) {
+        s = unquote(s)
         while (substr(s, 1, 1) == "\\") s = substr(s, 2)
         out = ""
         for (i = 1; i <= length(s); i++) {
@@ -117,8 +125,7 @@ fi
         match($0, /:[^:]*$/)
         path = substr($0, 1, RSTART - 1)
         string = substr($0, RSTART + 1)
-        # Not the closing quote, which the match stops short of, since a package may append the rest of the name.
-        if (!(normalise(string) in known)) print path ": " substr(string, 2)
+        if (!(normalise(string) in known)) print path ": " unquote(string)
       }' "$known" -
 compared="${PIPESTATUS[*]}"
 rm -f "$known" "$found"
